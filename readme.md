@@ -108,6 +108,7 @@ The project structure will evolve as additional subsystems are implemented.
 
 - Go
 - Git
+- Make
 
 ### Build and Run
 
@@ -115,8 +116,15 @@ The project structure will evolve as additional subsystems are implemented.
 git clone https://github.com/rishabh1244/bedrock.git
 cd bedrock
 
-go build ./cmd/bedrock
-go run ./cmd/bedrock
+make build       # Build bin/bedrock and bin/bedrockctl
+make run-server  # Build and run the server
+```
+
+Use `make build-server` or `make build-cli` to build just one binary. In a second terminal, run the CLI against the running server:
+
+```bash
+make run-cli ARGS='put greeting "hello world"'
+make run-cli ARGS=get
 ```
 
 The HTTP server listens on `127.0.0.1:8080` and starts with an empty store. Data is lost on restart.

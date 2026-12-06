@@ -43,7 +43,7 @@ func newHandler(store *memory.KV_Store) http.Handler {
 			}
 			return
 		}
-		store.Put(r.PathValue("key"), value)
+	store.Put(r.PathValue("key"), value)
 		w.WriteHeader(http.StatusNoContent)
 	})
 	return mux
