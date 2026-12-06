@@ -115,8 +115,19 @@ The project structure will evolve as additional subsystems are implemented.
 git clone https://github.com/rishabh1244/bedrock.git
 cd bedrock
 
-go build .
-go run .
+go build ./cmd/bedrock
+go run ./cmd/bedrock
+```
+
+The HTTP server listens on `127.0.0.1:8080` and starts with an empty store. Data is lost on restart.
+
+```bash
+# Insert or replace a key with the raw request body (up to 1 MiB).
+curl -X PUT --data-binary 'hello' http://127.0.0.1:8080/kv/greeting
+
+# Fetch the whole store as JSON. Byte values are base64-encoded.
+curl http://127.0.0.1:8080/kv
+# {"greeting":"aGVsbG8="}
 ```
 
 ### Testing
