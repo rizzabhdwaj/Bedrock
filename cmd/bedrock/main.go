@@ -3,9 +3,12 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"flag"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/rishabh1244/bedrock/internals/storage"
@@ -14,8 +17,14 @@ import (
 const maxValueSize = 1 << 20 // 1 MiB
 
 func main() {
+	port := flag.Int("port", 8080, "local HTTP port")
+	flag.Parse()
+	if *port < 1 || *port > 65535 {
+		log.Fatal("port must be between 1 and 65535")
+	}
+
 	server := &http.Server{
-		Addr:              "127.0.0.1:8080",
+		Addr:              net.JoinHostPort("127.0.0.1", strconv.Itoa(*port)),
 		Handler:           newHandler(memory.New()),
 		ReadTimeout:       10 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,

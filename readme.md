@@ -31,6 +31,17 @@ Bedrock is an experimental database engine designed to explore distributed conse
 
 Each node will maintain its own local storage and participate in distributed consensus to maintain a consistent replicated state across the cluster.
 
+## Run five local instances
+
+```bash
+./run-instances.sh        # ports 8080–8084
+./run-instances.sh 9000   # ports 9000–9004 instead
+```
+
+The launcher builds the server once and runs five independent in-memory stores
+on `127.0.0.1`. Press Ctrl+C to stop all five. To check an instance, run
+`curl -fsS http://127.0.0.1:8080/kv` from another terminal.
+
 ## Development Roadmap
 
 ### Phase 1 — In-Memory Storage Engine
