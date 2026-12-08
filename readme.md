@@ -38,9 +38,22 @@ Each node will maintain its own local storage and participate in distributed con
 ./run-instances.sh 9000   # ports 9000–9004 instead
 ```
 
-The launcher builds the server once and runs five independent in-memory stores
-on `127.0.0.1`. Press Ctrl+C to stop all five. To check an instance, run
-`curl -fsS http://127.0.0.1:8080/kv` from another terminal.
+The launcher builds the server once and starts five nodes on `127.0.0.1`.
+Each node uses its port as its ID and receives the same fixed peer list. Nodes
+exchange votes and heartbeats over HTTP, and three votes elect a leader. Send
+a write to any node: followers forward it to the leader, which applies it and
+broadcasts it to the other nodes. Press Ctrl+C to stop the cluster.
+
+```bash
+curl -fsS http://127.0.0.1:8080/info # role, term, and leader ID
+curl -fsS -X PUT --data-binary 'hello' http://127.0.0.1:8081/kv/greeting
+curl -fsS http://127.0.0.1:8084/kv
+curl -fsS http://127.0.0.1:8084/log
+```
+
+As in the Rust implementation, writes are broadcast on a best-effort basis.
+They are not quorum-committed, and a node that misses a write does not catch up
+automatically. Reads are local. Both the log and the store are in memory.
 
 ## Development Roadmap
 
@@ -68,16 +81,16 @@ on `127.0.0.1`. Press Ctrl+C to stop all five. To check an instance, run
 - [ ] Request and response protocol
 - [ ] Concurrent connection handling
 - [ ] Command-line client
-- [ ] Inter-node communication
+- [x] Inter-node communication
 
 ### Phase 4 — Distributed Consensus
 
 - [ ] Raft implementation
-- [ ] Leader election
-- [ ] Log replication
+- [x] Leader election
+- [x] Best-effort log broadcast
 - [ ] Quorum-based commitment
 - [ ] Log conflict resolution
-- [ ] Automatic failover
+- [x] Automatic leader re-election
 - [ ] Snapshot installation
 
 ### Phase 5 — Advanced Features
@@ -102,13 +115,15 @@ on `127.0.0.1`. Press Ctrl+C to stop all five. To check an instance, run
 
 ```text
 bedrock/
-├── main.go
-├── internal/
+├── cmd/
+│   ├── bedrock/
+│   └── bedrockctl/
+├── internals/
+│   ├── raft/
 │   └── storage/
-│       ├── memory.go
-│       └── memory_test.go
 ├── go.mod
-└── README.md
+├── run-instances.sh
+└── readme.md
 ```
 
 The project structure will evolve as additional subsystems are implemented.

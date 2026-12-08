@@ -23,10 +23,11 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+peers="$start_port,$((start_port + 1)),$((start_port + 2)),$((start_port + 3)),$((start_port + 4))"
 for ((port = start_port; port < start_port + 5; port++)); do
-    bin/bedrock -port "$port" &
+    bin/bedrock -port "$port" -peers "$peers" &
     pids+=("$!")
 done
 
-# If any instance exits, shut down the rest instead of leaving a partial setup.
-wait -n
+# Keep the remaining nodes running if the leader exits.
+wait

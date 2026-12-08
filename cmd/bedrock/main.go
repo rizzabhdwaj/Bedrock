@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -11,38 +12,50 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/rishabh1244/bedrock/internals/storage"
+	"github.com/rishabh1244/bedrock/internals/raft"
 )
-
-const maxValueSize = 1 << 20 // 1 MiB
 
 func main() {
 	port := flag.Int("port", 8080, "local HTTP port")
+	peers := flag.String("peers", "", "comma-separated cluster ports (self is optional)")
 	flag.Parse()
 	if *port < 1 || *port > 65535 {
 		log.Fatal("port must be between 1 and 65535")
 	}
 
+	node, err := raft.New(*port, *peers)
+	if err != nil {
+		log.Fatal(err)
+	}
+	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(*port))
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		log.Fatal(err)
+	}
 	server := &http.Server{
-		Addr:              net.JoinHostPort("127.0.0.1", strconv.Itoa(*port)),
-		Handler:           newHandler(memory.New()),
+		Handler:           newHandler(node),
 		ReadTimeout:       10 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	log.Printf("Bedrock listening on http://%s", server.Addr)
-	log.Fatal(server.ListenAndServe())
+	go node.Run(context.Background())
+	log.Printf("Bedrock listening on http://%s", address)
+	log.Fatal(server.Serve(listener))
 }
 
-func newHandler(store *memory.KV_Store) http.Handler {
+func newHandler(node *raft.Node) http.Handler {
 	mux := http.NewServeMux()
+	node.RegisterRPC(mux)
+	mux.HandleFunc("GET /info", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, node.Info())
+	})
+	mux.HandleFunc("GET /log", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, node.Log())
+	})
 	mux.HandleFunc("GET /kv", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(store.Snapshot()); err != nil {
-			log.Printf("writing store snapshot: %v", err)
-		}
+		writeJSON(w, node.Values())
 	})
 	mux.HandleFunc("PUT /kv/{key}", func(w http.ResponseWriter, r *http.Request) {
-		value, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxValueSize))
+		value, err := io.ReadAll(http.MaxBytesReader(w, r.Body, raft.MaxValueSize))
 		if err != nil {
 			var limitErr *http.MaxBytesError
 			if errors.As(err, &limitErr) {
@@ -52,8 +65,23 @@ func newHandler(store *memory.KV_Store) http.Handler {
 			}
 			return
 		}
-	store.Put(r.PathValue("key"), value)
+		command := raft.Command{Key: r.PathValue("key"), Value: value}
+		if err := node.Put(r.Context(), command); err != nil {
+			status := http.StatusServiceUnavailable
+			if errors.Is(err, raft.ErrForward) {
+				status = http.StatusBadGateway
+			}
+			http.Error(w, err.Error(), status)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	return mux
+}
+
+func writeJSON(w http.ResponseWriter, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(value); err != nil {
+		log.Printf("writing JSON response: %v", err)
+	}
 }

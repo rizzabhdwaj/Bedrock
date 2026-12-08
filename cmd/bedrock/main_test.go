@@ -2,16 +2,28 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
-	"github.com/rishabh1244/bedrock/internals/storage"
+	"github.com/rishabh1244/bedrock/internals/raft"
 )
 
 func TestKVHTTP(t *testing.T) {
-	handler := newHandler(memory.New())
+	node, err := raft.New(8080, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := newHandler(node)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go node.Run(ctx)
 
 	get := func() map[string][]byte {
 		t.Helper()
@@ -38,6 +50,7 @@ func TestKVHTTP(t *testing.T) {
 	if values := get(); len(values) != 0 {
 		t.Fatalf("expected empty initial store, got %v", values)
 	}
+	waitFor(t, "single-node election", func() bool { return node.Info().Role == "Leader" })
 
 	put([]byte("first"), http.StatusNoContent)
 	if values := get(); len(values) != 1 || string(values["example"]) != "first" {
@@ -46,8 +59,116 @@ func TestKVHTTP(t *testing.T) {
 
 	binaryValue := []byte{0x00, 0xff}
 	put(binaryValue, http.StatusNoContent)
-	put(make([]byte, maxValueSize+1), http.StatusRequestEntityTooLarge)
+	put(make([]byte, raft.MaxValueSize+1), http.StatusRequestEntityTooLarge)
 	if values := get(); len(values) != 1 || !bytes.Equal(values["example"], binaryValue) {
 		t.Fatalf("expected the replacement binary value to survive a rejected PUT, got %v", values)
 	}
+}
+
+func TestFiveNodeCluster(t *testing.T) {
+	servers := make([]*httptest.Server, 5)
+	ports := make([]string, len(servers))
+	for i := range servers {
+		servers[i] = httptest.NewUnstartedServer(nil)
+		t.Cleanup(servers[i].Close)
+		_, port, err := net.SplitHostPort(servers[i].Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ports[i] = port
+	}
+	nodes := make([]*raft.Node, len(servers))
+	stop := make([]context.CancelFunc, len(servers))
+	for i, server := range servers {
+		port, err := strconv.Atoi(ports[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		node, err := raft.New(port, strings.Join(ports, ","))
+		if err != nil {
+			t.Fatal(err)
+		}
+		nodes[i] = node
+		server.Config.Handler = newHandler(node)
+		server.Start()
+		ctx, cancel := context.WithCancel(context.Background())
+		stop[i] = cancel
+		t.Cleanup(cancel)
+		go node.Run(ctx)
+	}
+
+	findLeader := func(skip int, previousTerm uint64) int {
+		t.Helper()
+		index := -1
+		waitFor(t, "cluster to agree on a leader", func() bool {
+			var elected raft.Info
+			for i, node := range nodes {
+				info := node.Info()
+				if i != skip && info.Role == "Leader" {
+					if elected.ID != 0 || info.Term <= previousTerm {
+						return false
+					}
+					elected, index = info, i
+				}
+			}
+			if elected.ID == 0 {
+				return false
+			}
+			for i, node := range nodes {
+				if info := node.Info(); i != skip && (info.LeaderID != elected.ID || info.Term != elected.Term) {
+					return false
+				}
+			}
+			return true
+		})
+		return index
+	}
+	put := func(index int, value string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPut, servers[index].URL+"/kv/greeting", strings.NewReader(value))
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := http.Client{Timeout: 2 * time.Second}
+		response, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusNoContent {
+			t.Fatalf("PUT to node %d: got %s", index, response.Status)
+		}
+	}
+
+	first := findLeader(-1, 0)
+	firstTerm := nodes[first].Info().Term
+	put((first+1)%len(nodes), "hello")
+	for i, node := range nodes {
+		entries := node.Log()
+		if len(entries) != 1 || entries[0].Term != firstTerm || string(node.Values()["greeting"]) != "hello" {
+			t.Fatalf("node %d did not apply the forwarded write: log %v, values %v", i, entries, node.Values())
+		}
+	}
+
+	stop[first]()
+	servers[first].Close()
+	next := findLeader(first, firstTerm)
+	put(next, "after failover")
+	for i, node := range nodes {
+		if i != first && string(node.Values()["greeting"]) != "after failover" {
+			t.Fatalf("node %d did not apply the write after failover", i)
+		}
+	}
+}
+
+func waitFor(t *testing.T, description string, ready func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if ready() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", description)
 }
