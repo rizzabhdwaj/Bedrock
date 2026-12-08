@@ -49,14 +49,20 @@ func (n *Node) heartbeat(req heartbeatRequest) rpcResponse {
 	n.role = follower
 	n.leaderID = req.LeaderID
 	n.votes = nil
+	n.progress = nil
 	n.resetTimer()
 	return rpcResponse{Term: n.term, Success: true}
 }
 
 func (n *Node) checkMajority() {
-	if len(n.votes) > (len(n.peers)+1)/2 {
+	if n.role == candidate && len(n.votes) > (len(n.peers)+1)/2 {
 		n.role = leader
 		n.leaderID = n.id
+		nextIndex := n.lastEntry().Index + 1
+		n.progress = make(map[int]replicationProgress, len(n.peers))
+		for id := range n.peers {
+			n.progress[id] = replicationProgress{nextIndex: nextIndex}
+		}
 		log.Printf("Leader elected: node %d, term %d", n.id, n.term)
 	}
 }
@@ -80,6 +86,8 @@ func (n *Node) tick(ctx context.Context) {
 	path := "/raft/heartbeat"
 	var request any = heartbeatRequest{Term: n.term, LeaderID: n.id}
 	if n.role != leader {
+		// if this node dosent recieves hearbeat from a leader it inc the term and declare itself as candidate 
+
 		if time.Now().Before(n.deadline) {
 			return
 		}

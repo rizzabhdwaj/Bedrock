@@ -103,3 +103,61 @@ node_port_arg() {
         return 1
     fi
 }
+
+# Reject traffic before stopping the process so replication requests cannot
+# queue in its TCP sockets and get applied when it wakes up.
+node_firewall() {
+    local action=$1 port=$2
+    local -a firewall=(iptables)
+    local -a rule=(-o lo -p tcp -d 127.0.0.1 --dport "$port"
+        -m comment --comment "bedrock-pause-$EUID-$port" -j REJECT --reject-with tcp-reset)
+    if ((EUID != 0)); then firewall=(sudo iptables); fi
+    if [[ $action == add ]]; then
+        "${firewall[@]}" -w -I OUTPUT 1 "${rule[@]}"
+    else
+        "${firewall[@]}" -w -D OUTPUT "${rule[@]}"
+    fi
+}
+
+node_pause() (
+    local port=$1 pid peers
+    local state="$kv_dir/bin/node-$port.paused"
+    flock -x 9
+    if [[ -e $state ]]; then
+        printf 'Node %s is already paused; use resume-node.sh first.\n' "$port" >&2
+        return 1
+    fi
+    if ! read -r pid peers < <(find_node "$port"); then
+        printf 'No running Bedrock node found for port %s in this checkout.\n' "$port" >&2
+        return 1
+    fi
+    printf '%s %s\n' "$pid" "$peers" > "$state"
+    if ! node_firewall add "$port"; then
+        rm -- "$state"
+        return 1
+    fi
+    if ! node_is_running "$pid" "$port" "$peers" || ! kill -STOP "$pid"; then
+        printf 'Could not pause node %s. Run resume-node.sh %s to clear its traffic block.\n' "$port" "$port" >&2
+        return 1
+    fi
+    printf 'Paused node %s (PID %s). Its in-memory state is retained.\n' "$port" "$pid"
+) 9> "$kv_dir/bin/node-$1.lock"
+
+node_resume() (
+    local port=$1 pid peers
+    local state="$kv_dir/bin/node-$port.paused"
+    flock -x 9
+    if [[ ! -f $state ]]; then
+        printf 'Node %s has no recorded pause.\n' "$port" >&2
+        return 1
+    fi
+    read -r pid peers < "$state"
+    node_firewall remove "$port"
+    if node_is_running "$pid" "$port" "$peers"; then
+        kill -CONT "$pid"
+        printf 'Resumed node %s (PID %s).\n' "$port" "$pid"
+    else
+        printf 'Removed the traffic block for node %s; its original process is gone.\n' "$port"
+    fi
+    rm -- "$state"
+) 9> "$kv_dir/bin/node-$1.lock"

@@ -58,6 +58,21 @@ custom port ranges. Restarted nodes run in the background, with output in
 `bin/node-<port>.log`. A restart starts with an empty in-memory store and log;
 missed writes are not replayed. These scripts require Bash, `flock`, `pgrep`, and `curl`.
 
+To make a follower miss a write without losing its existing in-memory state:
+
+```bash
+./pause-node.sh 8082
+curl -fsS -X PUT --data-binary 'while paused' http://127.0.0.1:8080/kv/gap-test
+./resume-node.sh 8082
+curl -fsS http://127.0.0.1:8082/log
+```
+
+Choose a follower to pause and send the PUT to a different, active node. The
+pause script stops the process and temporarily rejects loopback TCP traffic to
+its port so new replication requests cannot queue. This requires Linux and
+`iptables` access via `sudo`. Resume the node before stopping the cluster to
+remove the traffic block. Missed writes are not replayed on resume.
+
 ```bash
 curl -fsS http://127.0.0.1:8080/info # role, term, and leader ID
 curl -fsS -X PUT --data-binary 'hello' http://127.0.0.1:8081/kv/greeting

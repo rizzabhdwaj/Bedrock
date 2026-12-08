@@ -27,6 +27,11 @@ type Info struct {
 	LeaderID int    `json:"leader_id,omitempty"`
 }
 
+type replicationProgress struct {
+	nextIndex  uint64 // Next log index to send to this follower.
+	matchIndex uint64 // Highest log index known to match on this follower.
+}
+
 type Node struct {
 	id    int
 	peers map[int]string
@@ -41,6 +46,9 @@ type Node struct {
 	votes    map[int]bool
 	active   map[int]bool
 	log      []Entry
+	// progress is keyed by peer ID and exists only while this node is leader.
+	// Like the log and election state, it is protected by mu.
+	progress map[int]replicationProgress
 
 	writeMu sync.Mutex // Keep broadcasts in the same order as local writes.
 	client  http.Client
@@ -90,5 +98,6 @@ func (n *Node) observeTerm(term uint64) {
 		n.votedFor = 0
 		n.leaderID = 0
 		n.votes = nil
+		n.progress = nil
 	}
 }
