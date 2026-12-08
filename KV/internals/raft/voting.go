@@ -73,7 +73,7 @@ func (n *Node) Run(ctx context.Context) {
 		}
 	}
 }
-
+//once elected sends heartbeats 
 func (n *Node) tick(ctx context.Context) {
 	n.mu.Lock()
 	defer n.mu.Unlock()

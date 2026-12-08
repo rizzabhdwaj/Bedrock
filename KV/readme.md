@@ -44,6 +44,20 @@ exchange votes and heartbeats over HTTP, and three votes elect a leader. Send
 a write to any node: followers forward it to the leader, which applies it and
 broadcasts it to the other nodes. Press Ctrl+C to stop the cluster.
 
+On Linux, stop and restart an individual node from this directory using its port
+as its ID:
+
+```bash
+./kill-node.sh 8082
+./start-node.sh 8082
+```
+
+The stop script can also find nodes started by older versions of the launcher
+and save their peer lists. Restarts reuse the original membership, including for
+custom port ranges. Restarted nodes run in the background, with output in
+`bin/node-<port>.log`. A restart starts with an empty in-memory store and log;
+missed writes are not replayed. These scripts require Bash, `flock`, `pgrep`, and `curl`.
+
 ```bash
 curl -fsS http://127.0.0.1:8080/info # role, term, and leader ID
 curl -fsS -X PUT --data-binary 'hello' http://127.0.0.1:8081/kv/greeting

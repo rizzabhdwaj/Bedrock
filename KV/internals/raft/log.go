@@ -80,6 +80,8 @@ func (n *Node) Put(ctx context.Context, command Command) error {
 	return nil
 }
 
+
+// this is the leader’s write path. It applies a command locally, sends it to the other nodes, then checks whether it’s still the leader.
 func (n *Node) propose(req commandRequest) rpcResponse {
 	n.writeMu.Lock()
 	defer n.writeMu.Unlock()
