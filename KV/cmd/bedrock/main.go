@@ -45,6 +45,9 @@ func main() {
 func newHandler(node *raft.Node) http.Handler {
 	mux := http.NewServeMux()
 	node.RegisterRPC(mux)
+	mux.HandleFunc("GET /node", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, node.Snapshot())
+	})
 	mux.HandleFunc("GET /info", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, node.Info())
 	})

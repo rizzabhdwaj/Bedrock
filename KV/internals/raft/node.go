@@ -2,6 +2,7 @@ package raft
 
 import (
 	"fmt"
+	"maps"
 	"math/rand"
 	"net/http"
 	"strconv"
@@ -27,6 +28,27 @@ type Info struct {
 	LeaderID int    `json:"leader_id,omitempty"`
 }
 
+// NodeSnapshot is the JSON representation of a node's local state.
+type NodeSnapshot struct {
+	ID       int                                 `json:"id"`
+	Peers    map[int]string                      `json:"peers"`
+	Store    map[string][]byte                   `json:"store"`
+	Role     string                              `json:"role"`
+	Term     uint64                              `json:"term"`
+	VotedFor int                                 `json:"voted_for"`
+	LeaderID int                                 `json:"leader_id"`
+	Deadline time.Time                           `json:"election_deadline"`
+	Votes    map[int]bool                        `json:"votes"`
+	Active   map[int]bool                        `json:"active"`
+	Log      []Entry                             `json:"log"`
+	Progress map[int]ReplicationProgressSnapshot `json:"progress"`
+}
+
+type ReplicationProgressSnapshot struct {
+	NextIndex  uint64 `json:"next_index"`
+	MatchIndex uint64 `json:"match_index"`
+}
+
 type replicationProgress struct {
 	nextIndex  uint64 // Next log index to send to this follower.
 	matchIndex uint64 // Highest log index known to match on this follower.
@@ -50,7 +72,8 @@ type Node struct {
 	// Like the log and election state, it is protected by mu.
 	progress map[int]replicationProgress
 
-	writeMu sync.Mutex // Keep broadcasts in the same order as local writes.
+	writeMu sync.Mutex          // Serialize client proposals.
+	peerMu  map[int]*sync.Mutex // Serialize append RPCs to each peer.
 	client  http.Client
 }
 
@@ -71,6 +94,10 @@ func New(port int, peerPorts string) (*Node, error) {
 	n := &Node{
 		id: port, peers: peers, store: memory.New(), role: follower,
 		active: make(map[int]bool),
+		peerMu: make(map[int]*sync.Mutex, len(peers)),
+	}
+	for id := range peers {
+		n.peerMu[id] = new(sync.Mutex)
 	}
 	n.resetTimer()
 	return n, nil
@@ -82,7 +109,29 @@ func (n *Node) Info() Info {
 	return Info{ID: n.id, Role: n.role, Term: n.term, LeaderID: n.leaderID}
 }
 
+// Snapshot copies the node's state under one lock so the store and log agree.
+func (n *Node) Snapshot() NodeSnapshot {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	var progress map[int]ReplicationProgressSnapshot
+	if n.progress != nil {
+		progress = make(map[int]ReplicationProgressSnapshot, len(n.progress))
+		for id, peer := range n.progress {
+			progress[id] = ReplicationProgressSnapshot{NextIndex: peer.nextIndex, MatchIndex: peer.matchIndex}
+		}
+	}
+	return NodeSnapshot{
+		ID: n.id, Peers: maps.Clone(n.peers), Store: n.store.Snapshot(),
+		Role: n.role, Term: n.term, VotedFor: n.votedFor, LeaderID: n.leaderID,
+		Deadline: n.deadline, Votes: maps.Clone(n.votes), Active: maps.Clone(n.active),
+		Log: n.copyLog(), Progress: progress,
+	}
+}
+
 func (n *Node) Values() map[string][]byte {
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	return n.store.Snapshot()
 }
 

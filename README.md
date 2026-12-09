@@ -2,7 +2,7 @@
 
 Bedrock is an experimental distributed key-value store written in Go, with a React dashboard for watching a local cluster. It’s a hands-on way to explore Raft-style leader elections, write forwarding, and what happens when replicas miss updates.
 
-**Current status:** The key-value store and log are in memory. Elections require a majority, but writes are broadcast on a best-effort basis without quorum commits. Reads are node-local and may disagree across nodes.
+**Current status:** The key-value store and log are in memory. Elections require a majority, but writes do not wait for quorum commits. Reads are node-local and may disagree across nodes.
 
 ## Quick start
 
@@ -86,16 +86,18 @@ sequenceDiagram
     C->>F: PUT /kv/greeting
     F->>L: POST /raft/propose
     L->>L: Update local store and append log entry
-    par Best-effort broadcast
-        L->>F: POST /raft/apply
+    par Replicate to peers
+        L->>F: POST /raft/apply (previous index and term, next entry)
+        F-->>L: Acknowledge matching prefix
     and
-        L->>P: POST /raft/apply
+        L->>P: POST /raft/apply (previous index and term, next entry)
+        P-->>L: Acknowledge matching prefix
     end
     L-->>F: Success if still leader in the same term
     F-->>C: 204 No Content on success
 ```
 
-A write sent directly to the leader skips the forwarding step. A successful response means the leader applied the write locally and still considered itself leader after the broadcast attempts. It does not mean a majority applied the write. Missed writes are not automatically replayed, and restarting a node clears its local store and log.
+A write sent directly to the leader skips the forwarding step. A successful response means the leader applied the write locally and still considered itself leader after the replication attempts. It does not mean a majority applied the write. The leader retries lagging followers in the background. Restarting a node clears its local store and log; a restarted follower can rebuild them from the current leader's log.
 
 ## HTTP API
 
@@ -105,6 +107,17 @@ A write sent directly to the leader skips the forwarding step. A successful resp
 | `GET /kv` | Return the responding node’s entire key-value snapshot. |
 | `GET /info` | Return the node ID, role, term, and known leader ID when available. |
 | `GET /log` | Return the responding node’s local command log. |
+| `GET /node` | Return a single snapshot of the responding node’s peers, election state, background RPC activity, replication progress, log, and key-value store. |
+
+Query each port to inspect every node in the default cluster:
+
+```bash
+for port in {8080..8084}; do
+  curl -fsS "http://127.0.0.1:$port/node"
+done
+```
+
+Each response reflects one node at the time it was sampled. As with `/kv` and `/log`, byte values are base64-encoded. On the leader, `progress` tracks each follower: `match_index` is the end of the last confirmed matching prefix (`0` means none confirmed), and `next_index` is the next log position the leader will try. These are replication counters, not commit indexes.
 
 ## Repository layout
 
@@ -112,7 +125,7 @@ A write sent directly to the leader skips the forwarding step. A successful resp
 | --- | --- |
 | [`KV/cmd/bedrock/`](KV/cmd/bedrock/) | Go server and public HTTP handlers |
 | [`KV/cmd/bedrockctl/`](KV/cmd/bedrockctl/) | Command-line client |
-| [`KV/internals/raft/`](KV/internals/raft/) | Elections, heartbeats, write forwarding, and log broadcasts |
+| [`KV/internals/raft/`](KV/internals/raft/) | Elections, heartbeats, write forwarding, and log replication |
 | [`KV/internals/storage/`](KV/internals/storage/) | In-memory key-value store |
 | [`dashboard/`](dashboard/) | React UI and Vite WebSocket bridge |
 

@@ -143,10 +143,42 @@ func TestFiveNodeCluster(t *testing.T) {
 	first := findLeader(-1, 0)
 	firstTerm := nodes[first].Info().Term
 	put((first+1)%len(nodes), "hello")
-	for i, node := range nodes {
-		entries := node.Log()
-		if len(entries) != 1 || entries[0].Term != firstTerm || string(node.Values()["greeting"]) != "hello" {
-			t.Fatalf("node %d did not apply the forwarded write: log %v, values %v", i, entries, node.Values())
+	client := http.Client{Timeout: 2 * time.Second}
+	getSnapshot := func(i int) raft.NodeSnapshot {
+		t.Helper()
+		response, err := client.Get(servers[i].URL + "/node")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK || response.Header.Get("Content-Type") != "application/json" {
+			t.Fatalf("node %d GET /node: status %s, headers %v", i, response.Status, response.Header)
+		}
+		var snapshot raft.NodeSnapshot
+		if err := json.NewDecoder(response.Body).Decode(&snapshot); err != nil {
+			t.Fatal(err)
+		}
+		return snapshot
+	}
+	for i := range servers {
+		snapshot := getSnapshot(i)
+		if strconv.Itoa(snapshot.ID) != ports[i] || strconv.Itoa(snapshot.LeaderID) != ports[first] || snapshot.Term != firstTerm || snapshot.Deadline.IsZero() {
+			t.Fatalf("node %d: unexpected election state: %+v", i, snapshot)
+		}
+		if len(snapshot.Peers) != len(servers)-1 || (i == first && len(snapshot.Progress) != len(snapshot.Peers)) {
+			t.Fatalf("node %d: unexpected peers or progress: %v, %v", i, snapshot.Peers, snapshot.Progress)
+		}
+		if i == first {
+			for peer, progress := range snapshot.Progress {
+				if progress.MatchIndex != 1 || progress.NextIndex != 2 {
+					t.Fatalf("peer %d: unexpected progress after the first write: %+v", peer, progress)
+				}
+			}
+		}
+		entries := snapshot.Log
+		if len(entries) != 1 || entries[0].Term != firstTerm || entries[0].Command.Key != "greeting" ||
+			string(entries[0].Command.Value) != "hello" || string(snapshot.Store["greeting"]) != "hello" {
+			t.Fatalf("node %d did not apply the forwarded write: log %v, store %v", i, entries, snapshot.Store)
 		}
 	}
 

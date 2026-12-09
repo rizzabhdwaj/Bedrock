@@ -10,8 +10,9 @@ import (
 )
 
 type rpcResponse struct {
-	Term    uint64 `json:"term"`
-	Success bool   `json:"success"`
+	Term      uint64 `json:"term"`
+	Success   bool   `json:"success"`
+	NextIndex uint64 `json:"next_index,omitempty"` // Retry hint for a rejected append.
 }
 
 func (n *Node) RegisterRPC(mux *http.ServeMux) {
@@ -21,12 +22,6 @@ func (n *Node) RegisterRPC(mux *http.ServeMux) {
 			writeRPC(w, n.requestVote(req))
 		}
 	})
-	mux.HandleFunc("POST /raft/heartbeat", func(w http.ResponseWriter, r *http.Request) {
-		var req heartbeatRequest
-		if readRPC(w, r, &req) {
-			writeRPC(w, n.heartbeat(req))
-		}
-	})
 	mux.HandleFunc("POST /raft/propose", func(w http.ResponseWriter, r *http.Request) {
 		var req commandRequest
 		if n.readCommand(w, r, &req) {
@@ -34,10 +29,17 @@ func (n *Node) RegisterRPC(mux *http.ServeMux) {
 		}
 	})
 	mux.HandleFunc("POST /raft/apply", func(w http.ResponseWriter, r *http.Request) {
-		var req commandRequest
-		if n.readCommand(w, r, &req) {
-			writeRPC(w, n.apply(req))
+		var req appendRequest
+		if !readRPC(w, r, &req) {
+			return
 		}
+		if _, ok := n.peers[req.LeaderID]; !ok || req.Term == 0 ||
+			(req.Entry != nil && (req.Entry.Index == 0 || req.Entry.Index-1 != req.PrevIndex ||
+				req.Entry.Term == 0 || req.Entry.Term > req.Term || !validCommand(req.Entry.Command))) {
+			http.Error(w, "invalid Raft append", http.StatusBadRequest)
+			return
+		}
+		writeRPC(w, n.apply(req))
 	})
 }
 
@@ -55,11 +57,15 @@ func (n *Node) readCommand(w http.ResponseWriter, r *http.Request, req *commandR
 	if !readRPC(w, r, req) {
 		return false
 	}
-	if _, ok := n.peers[req.NodeID]; !ok || req.Command.Key == "" || len(req.Command.Value) > MaxValueSize {
+	if _, ok := n.peers[req.NodeID]; !ok || !validCommand(req.Command) {
 		http.Error(w, "invalid Raft command", http.StatusBadRequest)
 		return false
 	}
 	return true
+}
+
+func validCommand(command Command) bool {
+	return command.Key != "" && len(command.Value) <= MaxValueSize
 }
 
 func writeRPC(w http.ResponseWriter, response rpcResponse) {

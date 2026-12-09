@@ -42,7 +42,7 @@ The launcher builds the server once and starts five nodes on `127.0.0.1`.
 Each node uses its port as its ID and receives the same fixed peer list. Nodes
 exchange votes and heartbeats over HTTP, and three votes elect a leader. Send
 a write to any node: followers forward it to the leader, which applies it and
-broadcasts it to the other nodes. Press Ctrl+C to stop the cluster.
+replicates it to the other nodes. Press Ctrl+C to stop the cluster.
 
 On Linux, stop and restart an individual node from this directory using its port
 as its ID:
@@ -56,7 +56,7 @@ The stop script can also find nodes started by older versions of the launcher
 and save their peer lists. Restarts reuse the original membership, including for
 custom port ranges. Restarted nodes run in the background, with output in
 `bin/node-<port>.log`. A restart starts with an empty in-memory store and log;
-missed writes are not replayed. These scripts require Bash, `flock`, `pgrep`, and `curl`.
+a restarted follower catches up from the current leader. These scripts require Bash, `flock`, `pgrep`, and `curl`.
 
 To make a follower miss a write without losing its existing in-memory state:
 
@@ -71,7 +71,7 @@ Choose a follower to pause and send the PUT to a different, active node. The
 pause script stops the process and temporarily rejects loopback TCP traffic to
 its port so new replication requests cannot queue. This requires Linux and
 `iptables` access via `sudo`. Resume the node before stopping the cluster to
-remove the traffic block. Missed writes are not replayed on resume.
+remove the traffic block. On resume, the follower catches up from the leader in the background.
 
 ```bash
 curl -fsS http://127.0.0.1:8080/info # role, term, and leader ID
@@ -80,9 +80,8 @@ curl -fsS http://127.0.0.1:8084/kv
 curl -fsS http://127.0.0.1:8084/log
 ```
 
-As in the Rust implementation, writes are broadcast on a best-effort basis.
-They are not quorum-committed, and a node that misses a write does not catch up
-automatically. Reads are local. Both the log and the store are in memory.
+Writes are applied locally before replication and are not quorum-committed.
+Leaders retry missing entries and replace conflicting follower log suffixes when an incoming entry conflicts. Reads are local. Both the log and the store are in memory.
 
 ## Development Roadmap
 
@@ -116,9 +115,9 @@ automatically. Reads are local. Both the log and the store are in memory.
 
 - [ ] Raft implementation
 - [x] Leader election
-- [x] Best-effort log broadcast
+- [x] Log replication with follower catch-up
 - [ ] Quorum-based commitment
-- [ ] Log conflict resolution
+- [x] Follower log conflict repair
 - [x] Automatic leader re-election
 - [ ] Snapshot installation
 

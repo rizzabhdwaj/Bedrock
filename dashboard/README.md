@@ -25,6 +25,6 @@ The React UI and Vite-side bridge share their WebSocket message types in `protoc
 ## What the backend does not report
 
 - **DELETE and per-key GET:** There is no DELETE route or replicated delete command. An exact per-key backend read would need a new route; the explorer can filter the existing node-local snapshot.
-- **Commit and apply watermarks:** Writes are best-effort broadcasts, not quorum commits. The local log establishes a lower bound for applied writes because the store is updated before the entry is appended. There is no separate applied index.
-- **Peer connectivity and replication progress:** Dashboard reachability only checks `/info`. An authoritative quorum view would need peer communication status; replication progress would need leader-side per-peer acknowledgement and index tracking. The log matrix compares observed snapshots instead.
+- **Commit and apply watermarks:** Writes are applied locally before replication and do not wait for quorum commits. There is no separate applied index.
+- **Peer connectivity and replication progress:** Dashboard reachability only checks `/info`. The leader reports per-peer replication progress in `/node`, but the dashboard log matrix compares the sampled logs directly.
 - **Backend events:** The live feed records sampled role, term, reachability and log changes, plus dashboard request outcomes. An authoritative event stream would require instrumentation in the election and replication paths. Commit events are unavailable.

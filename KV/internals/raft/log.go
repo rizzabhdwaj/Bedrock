@@ -33,6 +33,11 @@ type commandRequest struct {
 func (n *Node) Log() []Entry {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	return n.copyLog()
+}
+
+// The caller holds n.mu.
+func (n *Node) copyLog() []Entry {
 	entries := make([]Entry, len(n.log))
 	for i, entry := range n.log {
 		entries[i] = entry
@@ -80,7 +85,6 @@ func (n *Node) Put(ctx context.Context, command Command) error {
 	return nil
 }
 
-
 // this is the leader’s write path. It applies a command locally, sends it to the other nodes, then checks whether it’s still the leader.
 func (n *Node) propose(req commandRequest) rpcResponse {
 	n.writeMu.Lock()
@@ -96,37 +100,19 @@ func (n *Node) propose(req commandRequest) rpcResponse {
 	n.appendCommand(req.Command, term)
 	n.mu.Unlock()
 
-	// As in the Rust version, writes apply locally before best-effort broadcast.
-	replica := commandRequest{Term: term, NodeID: n.id, Command: req.Command}
-	responses := make(chan rpcResponse, len(n.peers))
-	for _, address := range n.peers {
-		go func(address string) {
-			response, err := n.call(context.Background(), address+"/raft/apply", replica, rpcTimeout)
-			if err != nil {
-				response = rpcResponse{}
-			}
-			responses <- response
-		}(address)
+	// Try each peer once before returning. The leader loop retries lagging peers.
+	done := make(chan struct{}, len(n.peers))
+	for id := range n.peers {
+		go func() {
+			n.replicate(context.Background(), id, term)
+			done <- struct{}{}
+		}()
 	}
 	for range n.peers {
-		response := <-responses
-		n.mu.Lock()
-		n.observeTerm(response.Term)
-		n.mu.Unlock()
+		<-done
 	}
 
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return rpcResponse{Term: n.term, Success: n.term == term && n.role == leader}
-}
-
-func (n *Node) apply(req commandRequest) rpcResponse {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.observeTerm(req.Term)
-	if req.Term < n.term {
-		return rpcResponse{Term: n.term}
-	}
-	n.appendCommand(req.Command, req.Term)
-	return rpcResponse{Term: n.term, Success: true}
 }
