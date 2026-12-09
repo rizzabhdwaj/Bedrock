@@ -1,0 +1,40 @@
+leader keeps these - the Log file , the next_index (the next index ), match_index(the current index till which the data is present)
+
+when a node misses some data append's this situation takes place :
+"8081": {
+      "next_index": 2,
+      "match_index": 1
+    },
+    "8082": {
+      "next_index": 4,
+      "match_index": 3
+    },
+    "8083": {
+      "next_index": 4,
+      "match_index": 3
+    },
+    "8084": {
+      "next_index": 4,
+      "match_index": 3
+    }
+
+  node 8081 has missed 2 log entries , when the node reconnects to the leader , as the leader already contains this particular json about what to append , it looks into its log and starts sending backup log updated to the node 8081 and get it up-to-date . 
+
+
+  what if leader disconnects ?? taking its nextIndex and matchIndex variables with it ?
+
+      - new leader is elected ( obv )
+
+      how do we reconstruct nextIndex and matchIndex ? 
+        suppose - Leader A contains following :     1, 2 , 3 , 4 , 5 , 6 
+                  Candidate  B contains following : 1,2,3,4,5,6,          -- up to date 
+                  Follower C  contains :            1,2,3 
+                  
+                  Initially, B knows nothing about C's replication progress.
+
+                  So it initializes:
+                    matchIndex[C] = 0
+                    nextIndex[C]  = 7
+                  Why 7? Because B has six entries and optimistically starts by checking whether C already has all six.
+
+                  then B asks C its latest entry , and starts populating C with the latest entries , 3, 4,then 5 .. and gets it up to date 
