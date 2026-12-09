@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import Cluster, { Clock, observeChanges } from './Cluster.jsx'
+import Cluster, { Clock, observeChanges } from './Cluster'
+import type { Observation } from './Cluster'
+import type { ClientMessage, ClusterNode, ClusterSnapshot, KVSnapshot, ServerMessage } from '../protocol'
 
-function NodeSelect({ nodes, value, onChange }) {
+type NodeSelectProps = { nodes: ClusterNode[]; value: string; onChange: (port: string) => void }
+type ReadState = { status: 'pending' } | { status: 'error'; error: string } | { status: 'ready'; snapshot: KVSnapshot }
+type WriteState = { status: 'pending' | 'ok' | 'error'; text: string }
+type RecordedEvent = Observation & { id: number; at: number }
+
+function NodeSelect({ nodes, value, onChange }: NodeSelectProps) {
   return <select value={value} onChange={(event) => onChange(event.target.value)}>
     <option value="">Choose node</option>
     {nodes.map((node) => <option key={node.port} value={node.port} disabled={!node.online}>
@@ -10,7 +17,8 @@ function NodeSelect({ nodes, value, onChange }) {
   </select>
 }
 
-function displayValue(value) {
+function displayValue(value: string | null) {
+  if (value === null || value === '') return '""'
   try {
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(atob(value), (c) => c.charCodeAt(0)))
   } catch {
@@ -19,35 +27,35 @@ function displayValue(value) {
 }
 
 export default function App() {
-  const socket = useRef(null)
-  const previous = useRef(null)
+  const socket = useRef<WebSocket | null>(null)
+  const previous = useRef<ClusterSnapshot | null>(null)
   const eventId = useRef(0)
   const [connection, setConnection] = useState('Connecting…')
-  const [snapshot, setSnapshot] = useState(null)
-  const [events, setEvents] = useState([])
+  const [snapshot, setSnapshot] = useState<ClusterSnapshot | null>(null)
+  const [events, setEvents] = useState<RecordedEvent[]>([])
   const [port, setPort] = useState('')
   const [key, setKey] = useState('')
   const [value, setValue] = useState('')
-  const [write, setWrite] = useState(null)
+  const [write, setWrite] = useState<WriteState | null>(null)
   const [readPort, setReadPort] = useState('')
-  const [read, setRead] = useState(null)
+  const [read, setRead] = useState<ReadState | null>(null)
   const [filter, setFilter] = useState('')
 
   useEffect(() => {
     let stopped = false
-    let retry
-    function record(entries) {
+    let retry: number | undefined
+    function record(entries: Observation[]) {
       if (!entries.length) return
-      const withIds = entries.map((entry) => ({ at: Date.now(), ...entry, id: ++eventId.current }))
+      const withIds = entries.map((entry) => ({ ...entry, at: entry.at ?? Date.now(), id: ++eventId.current }))
       setEvents((current) => [...withIds.reverse(), ...current].slice(0, 60))
     }
     function connect() {
       const ws = new WebSocket(`ws://${window.location.host}/cluster-socket`)
       socket.current = ws
       ws.onopen = () => { if (!stopped) setConnection('Connected') }
-      ws.onmessage = ({ data }) => {
-        if (stopped) return
-        const message = JSON.parse(data)
+      ws.onmessage = ({ data }: MessageEvent<unknown>) => {
+        if (stopped || typeof data !== 'string') return
+        const message: ServerMessage = JSON.parse(data)
         if (message.type === 'nodes') {
           record(observeChanges(previous.current, message))
           previous.current = message
@@ -57,8 +65,13 @@ export default function App() {
           setWrite({ text, status: message.ok ? 'ok' : 'error' })
           record([{ source: 'PUT', text, tone: message.ok ? 'ok' : 'error' }])
         } else if (message.type === 'kv-result') {
-          setRead(message.error ? { error: `:${message.port} · ${message.error}` } : message)
-          if (message.error) record([{ source: 'GET', text: `:${message.port} · ${message.error}`, tone: 'error' }])
+          if ('error' in message) {
+            const error = `:${message.port} · ${message.error}`
+            setRead({ status: 'error', error })
+            record([{ source: 'GET', text: error, tone: 'error' }])
+          } else {
+            setRead({ status: 'ready', snapshot: message })
+          }
         }
       }
       ws.onclose = () => {
@@ -67,7 +80,8 @@ export default function App() {
         record([{ source: 'Socket', text: 'Dashboard connection closed', tone: 'error' }])
         setWrite((current) => current?.status === 'pending'
           ? { text: 'Connection lost. Check node-local state before retrying.', status: 'error' } : current)
-        setRead((current) => current?.pending ? { error: 'Connection lost. Retry the GET.' } : current)
+        setRead((current) => current?.status === 'pending'
+          ? { status: 'error', error: 'Connection lost. Retry the GET.' } : current)
         retry = window.setTimeout(connect, 1000)
       }
     }
@@ -81,9 +95,9 @@ export default function App() {
 
   const nodes = snapshot?.nodes ?? []
   const connected = connection === 'Connected'
-  const isOnline = (port) => nodes.some((node) => String(node.port) === port && node.online)
+  const isOnline = (port: string) => nodes.some((node) => String(node.port) === port && node.online)
 
-  function send(message) {
+  function send(message: ClientMessage) {
     if (socket.current?.readyState !== WebSocket.OPEN) return false
     socket.current.send(JSON.stringify(message))
     return true
@@ -119,14 +133,14 @@ export default function App() {
           <h2>Node-local KV explorer</h2>
           <form onSubmit={(event) => {
             event.preventDefault()
-            if (send({ type: 'get-kv', port: Number(readPort) })) setRead({ pending: true })
+            if (send({ type: 'get-kv', port: Number(readPort) })) setRead({ status: 'pending' })
           }}>
             <label>Node <NodeSelect nodes={nodes} value={readPort} onChange={setReadPort} /></label>
-            <button disabled={!connected || !isOnline(readPort) || read?.pending}>GET /kv</button>
+            <button disabled={!connected || !isOnline(readPort) || read?.status === 'pending'}>GET /kv</button>
           </form>
-          {read?.pending && <p role="status">Loading node-local snapshot…</p>}
-          {read?.error && <p role="status" className="error">{read.error}</p>}
-          {read?.values && <ValueTable read={read} filter={filter} setFilter={setFilter} />}
+          {read?.status === 'pending' && <p role="status">Loading node-local snapshot…</p>}
+          {read?.status === 'error' && <p role="status" className="error">{read.error}</p>}
+          {read?.status === 'ready' && <ValueTable read={read.snapshot} filter={filter} setFilter={setFilter} />}
         </section>
       </div>
 
@@ -147,7 +161,7 @@ export default function App() {
   )
 }
 
-function ValueTable({ read, filter, setFilter }) {
+function ValueTable({ read, filter, setFilter }: { read: KVSnapshot; filter: string; setFilter: (filter: string) => void }) {
   const entries = Object.entries(read.values)
   const matches = entries.filter(([key]) => key.includes(filter)).sort(([a], [b]) => a.localeCompare(b))
   return <>
@@ -156,7 +170,7 @@ function ValueTable({ read, filter, setFilter }) {
     {matches.length === 0 ? <p>{entries.length ? 'No matching keys.' : 'Store is empty.'}</p> : (
       <div className="table-scroll values"><table><thead><tr><th>Key</th><th>Value</th></tr></thead>
         <tbody>{matches.map(([key, value]) => <tr key={key}><th scope="row"><code>{key}</code></th>
-          <td><pre>{value === '' ? '""' : displayValue(value)}</pre></td></tr>)}</tbody>
+          <td><pre>{displayValue(value)}</pre></td></tr>)}</tbody>
       </table></div>
     )}
   </>

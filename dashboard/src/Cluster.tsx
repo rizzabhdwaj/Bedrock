@@ -1,10 +1,12 @@
-const symbols = { match: '=', differs: '≠', missing: '–', present: '+', empty: '·', unknown: '?' }
+import type { ClusterNode, ClusterSnapshot, LogCell } from '../protocol'
 
-export function Clock({ at }) {
+const symbols: Record<LogCell['state'], string> = { match: '=', differs: '≠', missing: '–', present: '+', empty: '·', unknown: '?' }
+
+export function Clock({ at }: { at: number }) {
   return <time dateTime={new Date(at).toISOString()}>{new Date(at).toLocaleTimeString()}</time>
 }
 
-function gap(node) {
+function gap(node: ClusterNode) {
   if (!node.comparison) return '—'
   const { divergentAt, indexGap } = node.comparison
   if (divergentAt !== undefined) return <span className="warn">Differs at #{divergentAt}</span>
@@ -12,7 +14,7 @@ function gap(node) {
   return indexGap > 0 ? <span className="warn">{indexGap} behind</span> : '0'
 }
 
-export default function Cluster({ snapshot, connected }) {
+export default function Cluster({ snapshot, connected }: { snapshot: ClusterSnapshot | null; connected: boolean }) {
   if (!snapshot) return <section><h2>Cluster</h2><p>Waiting for the first node sample…</p></section>
   const { nodes, indices, sampledAt, referencePort } = snapshot
   const reachable = nodes.filter((node) => node.online).length
@@ -71,9 +73,9 @@ export default function Cluster({ snapshot, connected }) {
 
 // Reliable only between dashboard samples; intermediate transitions may be missed.
 // eslint-disable-next-line react-refresh/only-export-components
-export function observeChanges(previous, next) {
+export function observeChanges(previous: ClusterSnapshot | null, next: ClusterSnapshot): Observation[] {
   if (!previous) return []
-  const events = []
+  const events: Observation[] = []
   for (const node of next.nodes) {
     const before = previous.nodes.find(({ port }) => port === node.port)
     if (!before) continue
@@ -94,4 +96,11 @@ export function observeChanges(previous, next) {
     }
   }
   return events.map((event) => ({ ...event, at: next.sampledAt }))
+}
+
+export type Observation = {
+  source: 'Health' | 'Election' | 'Log' | 'PUT' | 'GET' | 'Socket'
+  text: string
+  tone?: 'ok' | 'warn' | 'error'
+  at?: number
 }

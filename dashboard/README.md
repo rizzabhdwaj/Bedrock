@@ -20,6 +20,8 @@ The Vite server hosts a WebSocket at `/cluster-socket`. It samples `/info` and `
 
 The default node ports are `8080`–`8084`. For a different range, pass the starting port to both processes, for example `bash KV/run-instances.sh 9000` and `BEDROCK_START_PORT=9000 npm run dev`. To preview the built dashboard, run `npm run build` followed by `npm run preview` (port `4173`); the preview server also hosts the WebSocket.
 
+The React UI and Vite-side bridge share their WebSocket message types in `protocol.ts`. Run `npm run typecheck` for a standalone TypeScript check. `npm run build` also runs it before bundling.
+
 ## What the backend does not report
 
 - **DELETE and per-key GET:** There is no DELETE route or replicated delete command. An exact per-key backend read would need a new route; the explorer can filter the existing node-local snapshot.

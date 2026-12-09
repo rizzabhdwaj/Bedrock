@@ -1,7 +1,7 @@
 import process from 'node:process'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
-import { clusterSocket } from './cluster-socket.js'
+import { clusterSocket } from './cluster-socket.ts'
 
 // https://vite.dev/config/
 export default defineConfig({

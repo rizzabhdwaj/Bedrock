@@ -1,32 +1,36 @@
 import { Buffer } from 'node:buffer'
+import type { IncomingMessage } from 'node:http'
+import type { Duplex } from 'node:stream'
+import type { Plugin, PreviewServer, ViteDevServer } from 'vite'
 import { WebSocket, WebSocketServer } from 'ws'
-import { readValues, sampleCluster } from './cluster-state.js'
+import { errorMessage, readValues, sampleCluster } from './cluster-state.ts'
+import type { ServerMessage, WriteResult } from './protocol.ts'
 
 const MAX_VALUE_SIZE = 1024 * 1024
 
-export function clusterSocket(startPort) {
+export function clusterSocket(startPort: number): Plugin {
   if (!Number.isInteger(startPort) || startPort < 1 || startPort > 65531) {
     throw new Error('BEDROCK_START_PORT must be an integer from 1 to 65531')
   }
 
   const ports = Array.from({ length: 5 }, (_, i) => startPort + i)
-  const nodeURL = (port) => `http://127.0.0.1:${port}`
+  const nodeURL = (port: number) => `http://127.0.0.1:${port}`
 
-  function attach({ httpServer }) {
+  function attach({ httpServer }: ViteDevServer | PreviewServer) {
     if (!httpServer) return
     const sockets = new WebSocketServer({ noServer: true, maxPayload: 7 * MAX_VALUE_SIZE })
-    let snapshot
+    let snapshot: ServerMessage | undefined
     let polling = false
 
-    function send(socket, message) {
-      if (socket.readyState === WebSocket.OPEN) socket.send(message)
+    function send(socket: WebSocket, message: ServerMessage) {
+      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message))
     }
 
     async function pollNodes() {
       if (polling || sockets.clients.size === 0) return
       polling = true
       try {
-        snapshot = JSON.stringify(await sampleCluster(ports))
+        snapshot = await sampleCluster(ports)
         for (const socket of sockets.clients) send(socket, snapshot)
       } finally {
         polling = false
@@ -41,28 +45,29 @@ export function clusterSocket(startPort) {
       let writing = false
       let reading = false
       socket.on('message', async (data, isBinary) => {
-        let request
+        let request: unknown
         try {
           request = isBinary ? null : JSON.parse(data.toString())
         } catch {
           // Invalid JSON follows the same path as an invalid request.
         }
-        const { type, port, key, value } = request ?? {}
-        if (type === 'get-kv' && ports.includes(port)) {
+        const { type, port, key, value } = typeof request === 'object' && request !== null
+          ? request as Record<string, unknown> : {}
+        if (type === 'get-kv' && typeof port === 'number' && ports.includes(port)) {
           if (reading) return
           reading = true
           try {
             const values = await readValues(port)
-            send(socket, JSON.stringify({ type: 'kv-result', port, values, sampledAt: Date.now() }))
+            send(socket, { type: 'kv-result', port, values, sampledAt: Date.now() })
           } catch (error) {
-            send(socket, JSON.stringify({ type: 'kv-result', port, error: error.message }))
+            send(socket, { type: 'kv-result', port, error: errorMessage(error) })
           } finally {
             reading = false
           }
           return
         }
-        const reply = (result) => send(socket, JSON.stringify({ type: 'write-result', ...result }))
-        if (type !== 'put' || !ports.includes(port) || typeof key !== 'string' ||
+        const reply = (result: WriteResult) => send(socket, { type: 'write-result', ...result })
+        if (type !== 'put' || typeof port !== 'number' || !ports.includes(port) || typeof key !== 'string' ||
             !key.trim() || key === '.' || key === '..' || Buffer.byteLength(key) > 1024 ||
             typeof value !== 'string' || Buffer.byteLength(value) > MAX_VALUE_SIZE) {
           reply({ ok: false, error: 'Choose a node and a valid key (up to 1 KiB). Values are limited to 1 MiB.' })
@@ -92,7 +97,7 @@ export function clusterSocket(startPort) {
       })
     })
 
-    function upgrade(request, socket, head) {
+    function upgrade(request: IncomingMessage, socket: Duplex, head: Buffer) {
       if (request.url !== '/cluster-socket') return
       const host = request.headers.host ?? ''
       if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host) || request.headers.origin !== `http://${host}`) {
