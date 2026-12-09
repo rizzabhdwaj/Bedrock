@@ -1,0 +1,127 @@
+# Bedrock
+
+Bedrock is an experimental distributed key-value store written in Go, with a React dashboard for watching a local cluster. It’s a hands-on way to explore Raft-style leader elections, write forwarding, and what happens when replicas miss updates.
+
+**Current status:** The key-value store and log are in memory. Elections require a majority, but writes are broadcast on a best-effort basis without quorum commits. Reads are node-local and may disagree across nodes.
+
+## Quick start
+
+For the five-node demo, use Linux with Go 1.27.4 or later, Make, Bash, `flock`, `pgrep`, and `curl`. The optional dashboard also needs Node.js 24 LTS and npm.
+
+From the repository root, start the cluster:
+
+```bash
+bash KV/run-instances.sh
+```
+
+This builds the Go server and starts five nodes on `127.0.0.1:8080`–`8084`. Each node uses its port as its ID. Leave the launcher running; press `Ctrl+C` to stop the cluster.
+
+After a leader is elected, try these commands in another terminal:
+
+```bash
+curl -fsS http://127.0.0.1:8080/info
+curl -fsS -X PUT --data-binary 'hello' http://127.0.0.1:8081/kv/greeting
+curl -fsS http://127.0.0.1:8084/kv
+curl -fsS http://127.0.0.1:8084/log
+```
+
+If node `8084` received the write, its `/kv` response includes `{"greeting":"aGVsbG8="}`. Byte values are base64-encoded in JSON.
+
+### Open the dashboard
+
+With the cluster still running, start the dashboard from the repository root in a separate terminal:
+
+```bash
+cd dashboard
+npm ci
+npm run dev
+```
+
+Open <http://127.0.0.1:5173>. The dashboard shows roles, terms, reported leaders, HTTP reachability, and differences between local logs. Select a node to inspect its key-value snapshot or submit a write.
+
+To use a different port range, start the cluster with `bash KV/run-instances.sh 9000` and start the dashboard with `BEDROCK_START_PORT=9000 npm run dev`.
+
+### Use the CLI
+
+From the repository root, with a node listening on port `8080`:
+
+```bash
+make -C KV build-cli
+./KV/bin/bedrockctl put greeting 'hello world'
+./KV/bin/bedrockctl get
+```
+
+For a standalone node instead of a cluster, run `make -C KV run-server` after stopping any cluster using port `8080`.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    CLI["bedrockctl / curl"] -->|HTTP| API
+    UI["React dashboard"] <-->|"WebSocket: /cluster-socket"| Bridge["Vite bridge"]
+    Bridge -->|"HTTP to each node"| API
+
+    subgraph Node["Go node · one process per port"]
+        API["HTTP handlers"] --> Raft["Raft-style node logic"]
+        Raft --> Log["In-memory command log"]
+        Raft --> Store["In-memory key-value store"]
+    end
+
+    Raft <-->|"HTTP RPCs: votes, heartbeats, writes"| Peers["Other Go nodes"]
+```
+
+Each node owns its own log and key-value map. Membership is fixed at startup, and nodes exchange JSON RPCs over localhost HTTP. The dashboard’s Vite bridge polls `/info` and `/log` about once per second while clients are connected and fetches `/kv` on demand. The dashboard compares separately sampled node responses, so it doesn’t show an atomic cluster-wide snapshot.
+
+### Leader election and writes
+
+If a follower stops receiving heartbeats, it can start a new term and request votes. Three votes are needed in the default five-node cluster. Once elected, the leader sends heartbeats to keep followers from starting new elections.
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant F as Receiving follower
+    participant L as Leader
+    participant P as Other followers
+
+    C->>F: PUT /kv/greeting
+    F->>L: POST /raft/propose
+    L->>L: Update local store and append log entry
+    par Best-effort broadcast
+        L->>F: POST /raft/apply
+    and
+        L->>P: POST /raft/apply
+    end
+    L-->>F: Success if still leader in the same term
+    F-->>C: 204 No Content on success
+```
+
+A write sent directly to the leader skips the forwarding step. A successful response means the leader applied the write locally and still considered itself leader after the broadcast attempts. It does not mean a majority applied the write. Missed writes are not automatically replayed, and restarting a node clears its local store and log.
+
+## HTTP API
+
+| Endpoint | Behavior |
+| --- | --- |
+| `PUT /kv/{key}` | Insert or replace a key with raw request bytes, up to 1 MiB. Returns `204` on success. |
+| `GET /kv` | Return the responding node’s entire key-value snapshot. |
+| `GET /info` | Return the node ID, role, term, and known leader ID when available. |
+| `GET /log` | Return the responding node’s local command log. |
+
+## Repository layout
+
+| Path | Responsibility |
+| --- | --- |
+| [`KV/cmd/bedrock/`](KV/cmd/bedrock/) | Go server and public HTTP handlers |
+| [`KV/cmd/bedrockctl/`](KV/cmd/bedrockctl/) | Command-line client |
+| [`KV/internals/raft/`](KV/internals/raft/) | Elections, heartbeats, write forwarding, and log broadcasts |
+| [`KV/internals/storage/`](KV/internals/storage/) | In-memory key-value store |
+| [`dashboard/`](dashboard/) | React UI and Vite WebSocket bridge |
+
+## Development
+
+```bash
+# From the repository root
+(cd KV && go test ./...)
+(cd dashboard && npm run typecheck)  # after npm ci
+```
+
+See the [KV notes](KV/readme.md) for node stop, restart, and pause experiments, and the [dashboard notes](dashboard/README.md) for how log comparisons work.
