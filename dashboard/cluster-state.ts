@@ -3,7 +3,7 @@ import type { ClusterNode, ClusterSnapshot, KVSnapshot, LogCell, NodeRole, NodeS
 
 const RECENT_ENTRIES = 12
 
-type LogEntry = { index: number; term: number; command: { key: string; value: string | null } }
+type LogEntry = { index: number; term: number; command: { key: string; value: string | null; delete?: boolean } }
 type SampledEntry = { index: number; term: number; key: string; digest: string }
 type NodeSample = NodeStatus & { entries?: SampledEntry[] }
 
@@ -33,7 +33,8 @@ function isValue(value: unknown): value is string | null {
 
 function isLogEntry(value: unknown): value is LogEntry {
   return isRecord(value) && typeof value.index === 'number' && typeof value.term === 'number' &&
-    isRecord(value.command) && typeof value.command.key === 'string' && isValue(value.command.value)
+    isRecord(value.command) && typeof value.command.key === 'string' && isValue(value.command.value) &&
+    (value.command.delete === undefined || typeof value.command.delete === 'boolean')
 }
 
 async function sampleNode(port: number): Promise<NodeSample> {
@@ -53,7 +54,7 @@ async function sampleNode(port: number): Promise<NodeSample> {
     if (!Array.isArray(log) || !log.every(isLogEntry)) throw new Error('Invalid node log response')
     node.entries = log.map(({ index, term, command }) => ({
       index, term, key: command.key,
-      digest: createHash('sha256').update(JSON.stringify([term, command.key, command.value])).digest('hex'),
+      digest: createHash('sha256').update(JSON.stringify([term, command.key, command.value, command.delete === true])).digest('hex'),
     }))
   } catch (error) {
     node.logError = errorMessage(error)
