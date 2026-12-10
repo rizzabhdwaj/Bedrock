@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -18,17 +19,21 @@ import (
 func main() {
 	port := flag.Int("port", 8080, "local HTTP port")
 	peers := flag.String("peers", "", "comma-separated cluster ports (self is optional)")
+	walPath := flag.String("wal", "", "WAL path (default: node-<port>.wal)")
 	flag.Parse()
 	if *port < 1 || *port > 65535 {
 		log.Fatal("port must be between 1 and 65535")
 	}
 
-	node, err := raft.New(*port, *peers)
-	if err != nil {
-		log.Fatal(err)
+	if *walPath == "" {
+		*walPath = fmt.Sprintf("node-%d.wal", *port)
 	}
 	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(*port))
 	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		log.Fatal(err)
+	}
+	node, err := raft.NewWithWAL(*port, *peers, *walPath)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -54,6 +59,18 @@ func newHandler(node *raft.Node) http.Handler {
 	mux.HandleFunc("GET /log", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, node.Log())
 	})
+	mux.HandleFunc("GET /log/page", func(w http.ResponseWriter, r *http.Request) {
+		var before uint64
+		if query := r.URL.Query(); query.Has("before") {
+			var err error
+			before, err = strconv.ParseUint(query.Get("before"), 10, 64)
+			if err != nil || before == 0 {
+				http.Error(w, "before must be a positive log index", http.StatusBadRequest)
+				return
+			}
+		}
+		writeJSON(w, node.LogPage(before))
+	})
 	mux.HandleFunc("GET /kv", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, node.Values())
 	})
@@ -69,17 +86,27 @@ func newHandler(node *raft.Node) http.Handler {
 			return
 		}
 		command := raft.Command{Key: r.PathValue("key"), Value: value}
-		if err := node.Put(r.Context(), command); err != nil {
-			status := http.StatusServiceUnavailable
-			if errors.Is(err, raft.ErrForward) {
-				status = http.StatusBadGateway
-			}
-			http.Error(w, err.Error(), status)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
+		writeResult(w, node.Put(r.Context(), command))
+	})
+	mux.HandleFunc("DELETE /kv/{key}", func(w http.ResponseWriter, r *http.Request) {
+		writeResult(w, node.Delete(r.Context(), r.PathValue("key")))
 	})
 	return mux
+}
+
+func writeResult(w http.ResponseWriter, err error) {
+	if err == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	status := http.StatusServiceUnavailable
+	switch {
+	case errors.Is(err, raft.ErrForward):
+		status = http.StatusBadGateway
+	case errors.Is(err, raft.ErrInvalidCommand):
+		status = http.StatusBadRequest
+	}
+	http.Error(w, err.Error(), status)
 }
 
 func writeJSON(w http.ResponseWriter, value any) {

@@ -1,2 +1,5 @@
 /bin/
 /KV/bin/
+node-*.wal
+node-*.wal.meta
+.raft-meta-*

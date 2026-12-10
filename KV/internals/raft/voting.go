@@ -19,13 +19,17 @@ func (n *Node) requestVote(req voteRequest) rpcResponse {
 	if _, ok := n.peers[req.CandidateID]; !ok {
 		return rpcResponse{Term: n.term}
 	}
-	n.observeTerm(req.Term)
+	if !n.observeTerm(req.Term) {
+		return rpcResponse{Term: n.term}
+	}
 	last := n.lastEntry()
 	fresh := req.LastLogTerm > last.Term ||
 		(req.LastLogTerm == last.Term && req.LastLogIndex >= last.Index)
 	granted := req.Term == n.term && fresh && (n.votedFor == 0 || n.votedFor == req.CandidateID)
 	if granted {
-		n.votedFor = req.CandidateID
+		if !n.setHardState(n.term, req.CandidateID) {
+			return rpcResponse{Term: n.term}
+		}
 		n.resetTimer()
 	}
 	return rpcResponse{Term: n.term, Success: granted}
@@ -69,13 +73,14 @@ func (n *Node) tick(ctx context.Context) {
 		}
 		return
 	}
-	if time.Now().Before(n.deadline) {
+	if n.walErr != nil || time.Now().Before(n.deadline) {
 		return
 	}
-	n.term++
+	if !n.setHardState(n.term+1, n.id) {
+		return
+	}
 	n.role = candidate
 	n.leaderID = 0
-	n.votedFor = n.id
 	n.votes = map[int]bool{n.id: true}
 	n.resetTimer()
 	n.checkMajority()
@@ -105,8 +110,7 @@ func (n *Node) sendVoteRequest(ctx context.Context, peer int, address string, re
 	if err != nil {
 		return
 	}
-	n.observeTerm(response.Term)
-	if n.role == candidate && n.term == request.Term && response.Term == request.Term && response.Success {
+	if n.observeTerm(response.Term) && n.role == candidate && n.term == request.Term && response.Term == request.Term && response.Success {
 		n.votes[peer] = true
 		n.checkMajority()
 	}

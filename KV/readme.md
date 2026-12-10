@@ -55,7 +55,7 @@ as its ID:
 The stop script can also find nodes started by older versions of the launcher
 and save their peer lists. Restarts reuse the original membership, including for
 custom port ranges. Restarted nodes run in the background, with output in
-`bin/node-<port>.log`. A restart starts with an empty in-memory store and log;
+`bin/node-<port>.log`. Restarted nodes replay `bin/node-<port>.wal` before serving requests;
 a restarted follower catches up from the current leader. These scripts require Bash, `flock`, `pgrep`, and `curl`.
 
 To make a follower miss a write without losing its existing in-memory state:
@@ -81,7 +81,22 @@ curl -fsS http://127.0.0.1:8084/log
 ```
 
 Writes are applied locally before replication and are not quorum-committed.
-Leaders retry missing entries and replace conflicting follower log suffixes when an incoming entry conflicts. Reads are local. Both the log and the store are in memory.
+Leaders retry missing entries and replace conflicting follower log suffixes when an incoming entry conflicts. Reads are local.
+
+## Write-ahead log
+
+Each node syncs its WAL before applying a command. The file is one command per line:
+
+```text
+PUT name Rishu
+PUT balance 500
+PUT balance 800
+DELETE name
+```
+
+Keys with spaces and values with newlines or binary bytes are escaped so every command stays on one line.
+Raft terms and votes live in the companion `.wal.meta` file. Keep both files together when restarting a node.
+When starting the server directly, the default file is `node-<port>.wal` in the working directory; use `-wal <path>` to override it.
 
 ## Development Roadmap
 
@@ -97,7 +112,7 @@ Leaders retry missing entries and replace conflicting follower log suffixes when
 
 - [ ] Binary record format
 - [ ] Disk-based storage
-- [ ] Write-ahead logging
+- [x] Write-ahead logging
 - [ ] Key indexing
 - [ ] Crash recovery
 - [ ] Checksums and corruption detection
@@ -181,7 +196,7 @@ make run-cli ARGS='put greeting "hello world"'
 make run-cli ARGS=get
 ```
 
-The HTTP server listens on `127.0.0.1:8080` and starts with an empty store. Data is lost on restart.
+The HTTP server listens on `127.0.0.1:8080` and replays `node-8080.wal` on startup.
 
 ```bash
 # Insert or replace a key with the raw request body (up to 1 MiB).
@@ -190,6 +205,9 @@ curl -X PUT --data-binary 'hello' http://127.0.0.1:8080/kv/greeting
 # Fetch the whole store as JSON. Byte values are base64-encoded.
 curl http://127.0.0.1:8080/kv
 # {"greeting":"aGVsbG8="}
+
+# Delete a key.
+curl -X DELETE http://127.0.0.1:8080/kv/greeting
 ```
 
 ### Testing

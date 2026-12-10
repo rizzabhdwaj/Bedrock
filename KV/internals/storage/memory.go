@@ -21,6 +21,12 @@ func (store *KV_Store) Put(key string, value []byte) {
 	store.content[key] = bytes.Clone(value)
 }
 
+func (store *KV_Store) Delete(key string) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	delete(store.content, key)
+}
+
 // Snapshot returns a copy of the store that callers can read or modify independently.
 func (store *KV_Store) Snapshot() map[string][]byte {
 	store.mu.RLock()

@@ -1,17 +1,14 @@
-import { createHash } from 'node:crypto'
-import type { ClusterNode, ClusterSnapshot, KVSnapshot, LogCell, NodeRole, NodeStatus } from './protocol.ts'
+import type { ClusterNode, ClusterSnapshot, KVSnapshot, LogEntrySummary, LogPage, NodeRole, NodeStatus } from './protocol.ts'
 
-const RECENT_ENTRIES = 12
-
-type LogEntry = { index: number; term: number; command: { key: string; value: string | null; delete?: boolean } }
-type SampledEntry = { index: number; term: number; key: string; digest: string }
-type NodeSample = NodeStatus & { entries?: SampledEntry[] }
+type SampledEntry = LogEntrySummary & { digest: string }
+type SampledPage = Omit<LogPage, 'entries'> & { entries: SampledEntry[] }
+type NodeSample = NodeStatus & { page?: SampledPage }
 
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-async function readNode(port: number, path: '/info' | '/log' | '/kv'): Promise<unknown> {
+async function readNode(port: number, path: string): Promise<unknown> {
   const response = await fetch(`http://127.0.0.1:${port}${path}`, {
     redirect: 'error', signal: AbortSignal.timeout(900),
   })
@@ -31,10 +28,22 @@ function isValue(value: unknown): value is string | null {
   return typeof value === 'string' || value === null
 }
 
-function isLogEntry(value: unknown): value is LogEntry {
+function isLogEntry(value: unknown): value is SampledEntry {
   return isRecord(value) && typeof value.index === 'number' && typeof value.term === 'number' &&
-    isRecord(value.command) && typeof value.command.key === 'string' && isValue(value.command.value) &&
-    (value.command.delete === undefined || typeof value.command.delete === 'boolean')
+    (value.op === 'PUT' || value.op === 'DELETE') && typeof value.key === 'string' && typeof value.digest === 'string'
+}
+
+async function readLogPage(port: number, before?: number): Promise<SampledPage> {
+  const page = await readNode(port, `/log/page${before === undefined ? '' : `?before=${before}`}`)
+  if (!isRecord(page) || typeof page.last_index !== 'number' || !Array.isArray(page.entries) || !page.entries.every(isLogEntry)) {
+    throw new Error('Invalid node log page')
+  }
+  return { lastIndex: page.last_index, entries: page.entries }
+}
+
+export async function readLog(port: number, before?: number): Promise<LogPage> {
+  const page = await readLogPage(port, before)
+  return { lastIndex: page.lastIndex, entries: page.entries.map(({ index, term, op, key }) => ({ index, term, op, key })) }
 }
 
 async function sampleNode(port: number): Promise<NodeSample> {
@@ -50,20 +59,11 @@ async function sampleNode(port: number): Promise<NodeSample> {
     return { port, online: false, error: errorMessage(error) }
   }
   try {
-    const log = await readNode(port, '/log')
-    if (!Array.isArray(log) || !log.every(isLogEntry)) throw new Error('Invalid node log response')
-    node.entries = log.map(({ index, term, command }) => ({
-      index, term, key: command.key,
-      digest: createHash('sha256').update(JSON.stringify([term, command.key, command.value, command.delete === true])).digest('hex'),
-    }))
+    node.page = await readLogPage(port)
   } catch (error) {
     node.logError = errorMessage(error)
   }
   return node
-}
-
-function lastIndex(entries: SampledEntry[]): number {
-  return entries.at(-1)?.index ?? 0
 }
 
 export async function sampleCluster(ports: number[]): Promise<ClusterSnapshot> {
@@ -72,30 +72,17 @@ export async function sampleCluster(ports: number[]): Promise<ClusterSnapshot> {
   const [candidate] = leaders
   const leader = candidate && leaders.length === 1 && !samples.some((node) => node.online && node.term > candidate.term)
     ? candidate : null
-  const end = Math.max(0, ...samples.map(({ entries }) => entries ? lastIndex(entries) : 0))
-  const first = Math.max(1, end - RECENT_ENTRIES + 1)
-  const indices = Array.from({ length: end - first + 1 }, (_, i) => first + i)
-
-  const nodes = samples.map(({ entries, ...node }): ClusterNode => {
-    const lastLogIndex = entries ? lastIndex(entries) : null
-    let comparison: ClusterNode['comparison'] = null
-    const referenceEntries = leader?.entries
-    if (referenceEntries && entries && lastLogIndex !== null) {
-      const mismatch = entries.findIndex((entry, i) => i < referenceEntries.length && entry.digest !== referenceEntries[i].digest)
-      comparison = mismatch >= 0 ? { divergentAt: entries[mismatch].index } : { indexGap: lastIndex(referenceEntries) - lastLogIndex }
+  const reference = leader?.page
+  const digests = new Map(reference?.entries.map(({ index, digest }) => [index, digest]))
+  const nodes = samples.map(({ page, ...node }): ClusterNode => {
+    const mismatch = page?.entries.find(({ index, digest }) => digests.has(index) && digests.get(index) !== digest)
+    return {
+      ...node, lastLogIndex: page?.lastIndex ?? null,
+      comparison: page && reference ? { indexGap: reference.lastIndex - page.lastIndex, mismatchAt: mismatch?.index } : null,
     }
-    const cells = indices.map((index): LogCell => {
-      const entry = entries?.[index - 1]
-      const reference = leader?.entries?.[index - 1]
-      if (!entries) return { state: 'unknown' }
-      if (!entry) return { state: reference ? 'missing' : 'empty' }
-      const state = reference ? (entry.digest === reference.digest ? 'match' : 'differs') : 'present'
-      return { state, term: entry.term, key: entry.key }
-    })
-    return { ...node, lastLogIndex, comparison, cells }
   })
 
-  return { type: 'nodes', sampledAt: Date.now(), referencePort: leader?.entries ? leader.port : null, indices, nodes }
+  return { type: 'nodes', sampledAt: Date.now(), referencePort: leader?.page ? leader.port : null, nodes }
 }
 
 function isKVValues(value: unknown): value is KVSnapshot['values'] {

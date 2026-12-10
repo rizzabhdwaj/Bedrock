@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import Cluster, { Clock, observeChanges } from './Cluster'
 import type { Observation } from './Cluster'
-import type { ClientMessage, ClusterNode, ClusterSnapshot, KVSnapshot, ServerMessage } from '../protocol'
+import type { ClientMessage, ClusterNode, ClusterSnapshot, KVSnapshot, LogPage, ServerMessage } from '../protocol'
 
 type NodeSelectProps = { nodes: ClusterNode[]; value: string; onChange: (port: string) => void }
 type ReadState = { status: 'pending' } | { status: 'error'; error: string } | { status: 'ready'; snapshot: KVSnapshot }
+type LogState = { status: 'pending' } | { status: 'error'; error: string } | { status: 'ready'; page: LogPage; port: number }
 type WriteState = { status: 'pending' | 'ok' | 'error'; text: string }
 type RecordedEvent = Observation & { id: number; at: number }
 
@@ -39,6 +40,8 @@ export default function App() {
   const [write, setWrite] = useState<WriteState | null>(null)
   const [readPort, setReadPort] = useState('')
   const [read, setRead] = useState<ReadState | null>(null)
+  const [logPort, setLogPort] = useState('')
+  const [log, setLog] = useState<LogState | null>(null)
   const [filter, setFilter] = useState('')
 
   useEffect(() => {
@@ -72,6 +75,9 @@ export default function App() {
           } else {
             setRead({ status: 'ready', snapshot: message })
           }
+        } else if (message.type === 'log-result') {
+          setLog('error' in message ? { status: 'error', error: `:${message.port} · ${message.error}` }
+            : { status: 'ready', page: message, port: message.port })
         }
       }
       ws.onclose = () => {
@@ -82,6 +88,8 @@ export default function App() {
           ? { text: 'Connection lost. Check node-local state before retrying.', status: 'error' } : current)
         setRead((current) => current?.status === 'pending'
           ? { status: 'error', error: 'Connection lost. Retry the GET.' } : current)
+        setLog((current) => current?.status === 'pending'
+          ? { status: 'error', error: 'Connection lost. Fetch the log again.' } : current)
         retry = window.setTimeout(connect, 1000)
       }
     }
@@ -103,10 +111,34 @@ export default function App() {
     return true
   }
 
+  function fetchLog(before?: number) {
+    if (send({ type: 'get-log', port: Number(logPort), before })) setLog({ status: 'pending' })
+  }
+
+  const canFetchLog = connected && isOnline(logPort) && log?.status !== 'pending'
+
   return (
     <main>
       <header><h1>Bedrock</h1><span role="status" className={connected ? 'ok' : 'warn'}>{connection}</span></header>
       <Cluster snapshot={snapshot} connected={connected} />
+
+      <section>
+        <details className="log-explorer">
+          <summary>Log explorer</summary>
+          <form onSubmit={(event) => { event.preventDefault(); fetchLog() }}>
+            <label>Node <NodeSelect nodes={nodes} value={logPort} onChange={(value) => {
+              setLogPort(value)
+              if (log?.status !== 'pending') setLog(null)
+            }} /></label>
+            <button disabled={!canFetchLog}>Fetch log</button>
+          </form>
+          {log?.status === 'pending' && <p role="status">Loading log page…</p>}
+          {log?.status === 'error' && <p role="status" className="error">{log.error}</p>}
+          {log?.status === 'ready' && String(log.port) === logPort && (
+            <LogOutput page={log.page} canFetch={canFetchLog} onOlder={fetchLog} />
+          )}
+        </details>
+      </section>
 
       <div className="operations">
         <section>
@@ -124,7 +156,7 @@ export default function App() {
           <dl>
             <dt>Accepted</dt><dd>HTTP 204 from the target node; followers can forward writes.</dd>
             <dt>Replicated</dt><dd>Inspect matching entries in peer logs; the response has no replication acknowledgement.</dd>
-            <dt>Applied</dt><dd>Inspect the value on each node. Updates are applied locally before they are logged.</dd>
+            <dt>Applied</dt><dd>Inspect the value on each node. Updates are applied locally after they are logged.</dd>
             <dt>Committed</dt><dd>Unavailable: Bedrock does not quorum-commit writes.</dd>
           </dl>
         </section>
@@ -156,9 +188,28 @@ export default function App() {
           </table></div>
         )}
       </section>
-      <p className="hint">Unavailable in the backend: DELETE, commit index, peer connectivity and a backend event stream.</p>
+      <p className="hint">Unavailable in the dashboard: commit index, peer connectivity and a backend event stream.</p>
     </main>
   )
+}
+
+function LogOutput({ page, canFetch, onOlder }: { page: LogPage; canFetch: boolean; onOlder: (before: number) => void }) {
+  const first = page.entries[0]?.index
+  const last = page.entries.at(-1)?.index
+  if (first === undefined || last === undefined) return <p>No entries on this page.</p>
+
+  return <>
+    <p className="hint">#{first.toLocaleString()}–#{last.toLocaleString()} · Last index {page.lastIndex.toLocaleString()}</p>
+    <div className="table-scroll log-output" tabIndex={0} role="region" aria-label="Fetched log entries">
+      <table>
+        <thead><tr><th>Index</th><th>Term</th><th>Operation</th><th>Key</th></tr></thead>
+        <tbody>{page.entries.slice().reverse().map(({ index, term, op, key }) => <tr key={index}>
+          <th scope="row">#{index.toLocaleString()}</th><td>{term}</td><td>{op}</td><td><code>{key}</code></td>
+        </tr>)}</tbody>
+      </table>
+    </div>
+    <button type="button" className="older-entries" disabled={!canFetch || first <= 1} onClick={() => onOlder(first)}>Older entries</button>
+  </>
 }
 
 function ValueTable({ read, filter, setFilter }: { read: KVSnapshot; filter: string; setFilter: (filter: string) => void }) {

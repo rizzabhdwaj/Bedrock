@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,7 +17,8 @@ import (
 )
 
 func TestKVHTTP(t *testing.T) {
-	node, err := raft.New(8080, "")
+	path := filepath.Join(t.TempDir(), "node.wal")
+	node, err := raft.NewWithWAL(8080, "", path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,6 +65,20 @@ func TestKVHTTP(t *testing.T) {
 	if values := get(); len(values) != 1 || !bytes.Equal(values["example"], binaryValue) {
 		t.Fatalf("expected the replacement binary value to survive a rejected PUT, got %v", values)
 	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodDelete, "/kv/example", nil))
+	if response.Code != http.StatusNoContent || len(get()) != 0 {
+		t.Fatalf("DELETE /kv/example: got status %d, store %v", response.Code, get())
+	}
+	cancel()
+	restarted, err := raft.NewWithWAL(8080, "", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entries := restarted.Log(); len(entries) != 3 || !bytes.Equal(entries[1].Command.Value, binaryValue) ||
+		!entries[2].Command.Delete || len(restarted.Values()) != 0 {
+		t.Fatalf("unexpected recovered log or store: %v, %v", entries, restarted.Values())
+	}
 }
 
 func TestFiveNodeCluster(t *testing.T) {
@@ -84,7 +100,7 @@ func TestFiveNodeCluster(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		node, err := raft.New(port, strings.Join(ports, ","))
+		node, err := raft.NewWithWAL(port, strings.Join(ports, ","), filepath.Join(t.TempDir(), "node.wal"))
 		if err != nil {
 			t.Fatal(err)
 		}

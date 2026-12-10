@@ -49,6 +49,7 @@ node_start() (
         return 1
     fi
 
+    cd -- "$kv_dir/bin" || return 1
     nohup "$node_bin" -port "$port" -peers "$peers" \
         </dev/null >> "$kv_dir/bin/node-$port.log" 2>&1 9>&- &
     pid=$!

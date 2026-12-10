@@ -28,13 +28,14 @@ th, td { text-align: left; padding: 0.35rem 0.5rem; border-bottom: 1px solid var
 thead th { background: #f5f6f7; white-space: nowrap; }
 tbody tr:last-child > * { border-bottom: 0; }
 tbody th { font-family: var(--mono); font-weight: 500; }
-.matrix td, .matrix thead th:not(:first-child) { text-align: center; font-family: var(--mono); }
-.cell-match { background: #ecf5ef; color: #17613b; }
-.cell-differs { background: #f9eaea; color: #9c2424; }
-.cell-missing { background: #fff4de; color: #805000; }
-.cell-empty, .cell-unknown { color: var(--muted); }
+.recent-mismatch { display: block; font-size: 0.86rem; }
+.log-explorer summary { cursor: pointer; font-weight: 650; }
+.log-explorer p, .older-entries { margin-top: 0.5rem; }
+.log-explorer form { max-width: 22rem; }
+.log-output { max-height: 16rem; }
+.log-output td:last-child { overflow-wrap: anywhere; }
 .events, .values { max-height: 19rem; }
-.events thead th, .values thead th { position: sticky; top: 0; }
+.events thead th, .values thead th, .log-output thead th { position: sticky; top: 0; }
 .events time { white-space: nowrap; }
 .values th, .values td { overflow-wrap: anywhere; vertical-align: top; }
 pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }

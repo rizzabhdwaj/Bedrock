@@ -2,6 +2,7 @@ package raft
 
 import (
 	"fmt"
+	"log"
 	"maps"
 	"math/rand"
 	"net/http"
@@ -68,6 +69,8 @@ type Node struct {
 	votes    map[int]bool
 	active   map[int]bool
 	log      []Entry
+	wal      *wal
+	walErr   error
 	// progress is keyed by peer ID and exists only while this node is leader.
 	// Like the log and election state, it is protected by mu.
 	progress map[int]replicationProgress
@@ -77,7 +80,7 @@ type Node struct {
 	client  http.Client
 }
 
-// New uses ports as node IDs. Membership is fixed at startup and includes self.
+// New creates an in-memory node. Ports are node IDs and membership is fixed.
 func New(port int, peerPorts string) (*Node, error) {
 	peers := make(map[int]string)
 	if peerPorts != "" {
@@ -98,6 +101,25 @@ func New(port int, peerPorts string) (*Node, error) {
 	}
 	for id := range peers {
 		n.peerMu[id] = new(sync.Mutex)
+	}
+	n.resetTimer()
+	return n, nil
+}
+
+// NewWithWAL restores the node's log, key-value store, and election state.
+func NewWithWAL(port int, peerPorts, path string) (*Node, error) {
+	n, err := New(port, peerPorts)
+	if err != nil {
+		return nil, err
+	}
+	w, entries, err := openWAL(path)
+	if err != nil {
+		return nil, fmt.Errorf("open WAL %q: %w", path, err)
+	}
+	n.wal, n.log = w, entries
+	n.term, n.votedFor = w.meta.Term, w.meta.VotedFor
+	for _, entry := range entries {
+		n.applyCommand(entry.Command)
 	}
 	n.resetTimer()
 	return n, nil
@@ -140,13 +162,39 @@ func (n *Node) resetTimer() {
 	n.deadline = time.Now().Add(time.Duration(150+rand.Intn(151)) * time.Millisecond)
 }
 
-func (n *Node) observeTerm(term uint64) {
+func (n *Node) observeTerm(term uint64) bool {
+	if n.walErr != nil {
+		return false
+	}
 	if term > n.term {
-		n.term = term
+		if !n.setHardState(term, 0) {
+			return false
+		}
 		n.role = follower
-		n.votedFor = 0
 		n.leaderID = 0
 		n.votes = nil
 		n.progress = nil
 	}
+	return true
+}
+
+func (n *Node) setHardState(term uint64, vote int) bool {
+	if n.wal != nil && (term != n.term || vote != n.votedFor) {
+		meta := n.wal.meta
+		meta.Term, meta.VotedFor = term, vote
+		if err := n.wal.saveMetadata(meta); err != nil {
+			n.failWAL(err)
+			return false
+		}
+	}
+	n.term, n.votedFor = term, vote
+	return true
+}
+
+// Stop participating until restart if disk and memory may have diverged.
+func (n *Node) failWAL(err error) {
+	n.walErr = err
+	n.role, n.leaderID = follower, 0
+	n.votes, n.progress = nil, nil
+	log.Printf("node %d stopped participating in Raft: WAL: %v", n.id, err)
 }

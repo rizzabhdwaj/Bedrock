@@ -3,7 +3,7 @@ import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
 import type { Plugin, PreviewServer, ViteDevServer } from 'vite'
 import { WebSocket, WebSocketServer } from 'ws'
-import { errorMessage, readValues, sampleCluster } from './cluster-state.ts'
+import { errorMessage, readLog, readValues, sampleCluster } from './cluster-state.ts'
 import type { ServerMessage, WriteResult } from './protocol.ts'
 
 const MAX_VALUE_SIZE = 1024 * 1024
@@ -44,6 +44,7 @@ export function clusterSocket(startPort: number): Plugin {
 
       let writing = false
       let reading = false
+      let readingLog = false
       socket.on('message', async (data, isBinary) => {
         let request: unknown
         try {
@@ -51,7 +52,7 @@ export function clusterSocket(startPort: number): Plugin {
         } catch {
           // Invalid JSON follows the same path as an invalid request.
         }
-        const { type, port, key, value } = typeof request === 'object' && request !== null
+        const { type, port, key, value, before } = typeof request === 'object' && request !== null
           ? request as Record<string, unknown> : {}
         if (type === 'get-kv' && typeof port === 'number' && ports.includes(port)) {
           if (reading) return
@@ -63,6 +64,22 @@ export function clusterSocket(startPort: number): Plugin {
             send(socket, { type: 'kv-result', port, error: errorMessage(error) })
           } finally {
             reading = false
+          }
+          return
+        }
+        if (type === 'get-log' && typeof port === 'number' && ports.includes(port)) {
+          if (readingLog) return
+          if (before !== undefined && (typeof before !== 'number' || !Number.isSafeInteger(before) || before < 1)) {
+            send(socket, { type: 'log-result', port, error: 'Invalid log index' })
+            return
+          }
+          readingLog = true
+          try {
+            send(socket, { type: 'log-result', port, ...await readLog(port, before) })
+          } catch (error) {
+            send(socket, { type: 'log-result', port, error: errorMessage(error) })
+          } finally {
+            readingLog = false
           }
           return
         }

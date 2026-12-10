@@ -5,26 +5,24 @@ export type NodeStatus = { port: number } & (
   | { online: false; error: string; role?: never; term?: never; leader?: never; logError?: never }
 )
 
-export type LogCell =
-  | { state: 'match' | 'differs' | 'present'; term: number; key: string }
-  | { state: 'missing' | 'empty' | 'unknown'; term?: never; key?: never }
+export type LogEntrySummary = { index: number; term: number; op: 'PUT' | 'DELETE'; key: string }
+export type LogPage = { lastIndex: number; entries: LogEntrySummary[] }
 
 export type ClusterNode = NodeStatus & {
   lastLogIndex: number | null
-  comparison: { divergentAt: number; indexGap?: never } | { indexGap: number; divergentAt?: never } | null
-  cells: LogCell[]
+  comparison: { indexGap: number; mismatchAt?: number } | null
 }
 
 export type ClusterSnapshot = {
   type: 'nodes'
   sampledAt: number
   referencePort: number | null
-  indices: number[]
   nodes: ClusterNode[]
 }
 
 export type ClientMessage =
   | { type: 'get-kv'; port: number }
+  | { type: 'get-log'; port: number; before?: number }
   | { type: 'put'; port: number; key: string; value: string }
 
 export type WriteResult = { ok: true; port: number } | { ok: false; error: string }
@@ -35,3 +33,4 @@ export type ServerMessage =
   | ClusterSnapshot
   | ({ type: 'write-result' } & WriteResult)
   | ({ type: 'kv-result' } & (KVSnapshot | { port: number; error: string }))
+  | ({ type: 'log-result'; port: number } & (LogPage | { error: string }))

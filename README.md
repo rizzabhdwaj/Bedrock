@@ -2,7 +2,7 @@
 
 Bedrock is an experimental distributed key-value store written in Go, with a React dashboard for watching a local cluster. It’s a hands-on way to explore Raft-style leader elections, write forwarding, and what happens when replicas miss updates.
 
-**Current status:** The key-value store and log are in memory. Elections require a majority, but writes do not wait for quorum commits. Reads are node-local and may disagree across nodes.
+**Current status:** Each node persists its log to a text WAL and rebuilds its in-memory key-value store on restart. Elections require a majority, but writes do not wait for quorum commits. Reads are node-local and may disagree across nodes.
 
 ## Quick start
 
@@ -63,14 +63,14 @@ flowchart LR
 
     subgraph Node["Go node · one process per port"]
         API["HTTP handlers"] --> Raft["Raft-style node logic"]
-        Raft --> Log["In-memory command log"]
+        Raft --> Log["Command log backed by a text WAL"]
         Raft --> Store["In-memory key-value store"]
     end
 
     Raft <-->|"HTTP RPCs: votes, heartbeats, writes"| Peers["Other Go nodes"]
 ```
 
-Each node owns its own log and key-value map. Membership is fixed at startup, and nodes exchange JSON RPCs over localhost HTTP. The dashboard’s Vite bridge polls `/info` and `/log` about once per second while clients are connected and fetches `/kv` on demand. The dashboard compares separately sampled node responses, so it doesn’t show an atomic cluster-wide snapshot.
+Each node owns its own log and key-value map. Membership is fixed at startup, and nodes exchange JSON RPCs over localhost HTTP. The dashboard’s Vite bridge polls `/info` and `/log/page` about once per second while clients are connected and fetches `/kv` on demand. The dashboard compares separately sampled node responses, so it doesn’t show an atomic cluster-wide snapshot.
 
 ### Leader election and writes
 
@@ -85,7 +85,7 @@ sequenceDiagram
 
     C->>F: PUT /kv/greeting
     F->>L: POST /raft/propose
-    L->>L: Update local store and append log entry
+    L->>L: Sync WAL and update local store
     par Replicate to peers
         L->>F: POST /raft/apply (previous index and term, next entry)
         F-->>L: Acknowledge matching prefix
@@ -97,16 +97,18 @@ sequenceDiagram
     F-->>C: 204 No Content on success
 ```
 
-A write sent directly to the leader skips the forwarding step. A successful response means the leader applied the write locally and still considered itself leader after the replication attempts. It does not mean a majority applied the write. The leader retries lagging followers in the background. Restarting a node clears its local store and log; a restarted follower can rebuild them from the current leader's log.
+A write sent directly to the leader skips the forwarding step. A successful response means the leader persisted and applied the write locally and still considered itself leader after the replication attempts. It does not mean a majority applied the write. A restarted node replays its WAL, and the leader retries lagging followers in the background.
 
 ## HTTP API
 
 | Endpoint | Behavior |
 | --- | --- |
 | `PUT /kv/{key}` | Insert or replace a key with raw request bytes, up to 1 MiB. Returns `204` on success. |
+| `DELETE /kv/{key}` | Remove a key. Returns `204` on success. |
 | `GET /kv` | Return the responding node’s entire key-value snapshot. |
 | `GET /info` | Return the node ID, role, term, and known leader ID when available. |
 | `GET /log` | Return the responding node’s local command log. |
+| `GET /log/page` | Return metadata for up to 12 local entries, newest page by default. Use `?before=<index>` for the previous page. |
 | `GET /node` | Return a single snapshot of the responding node’s peers, election state, background RPC activity, replication progress, log, and key-value store. |
 
 Query each port to inspect every node in the default cluster:

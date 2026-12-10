@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+	"unicode/utf8"
 )
 
 type rpcResponse struct {
 	Term      uint64 `json:"term"`
 	Success   bool   `json:"success"`
 	NextIndex uint64 `json:"next_index,omitempty"` // Retry hint for a rejected append.
+	WALFailed bool   `json:"wal_failed,omitempty"`
 }
 
 func (n *Node) RegisterRPC(mux *http.ServeMux) {
@@ -65,7 +67,8 @@ func (n *Node) readCommand(w http.ResponseWriter, r *http.Request, req *commandR
 }
 
 func validCommand(command Command) bool {
-	return command.Key != "" && len(command.Value) <= MaxValueSize
+	return command.Key != "" && utf8.ValidString(command.Key) && len(command.Value) <= MaxValueSize &&
+		(!command.Delete || len(command.Value) == 0)
 }
 
 func writeRPC(w http.ResponseWriter, response rpcResponse) {

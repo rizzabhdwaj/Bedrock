@@ -1,11 +1,6 @@
 package raft
 
-import (
-	"bytes"
-	"context"
-
-	memory "github.com/rishabh1244/bedrock/internals/storage"
-)
+import "context"
 
 type appendRequest struct {
 	Term      uint64 `json:"term"`
@@ -49,8 +44,7 @@ func (n *Node) replicate(ctx context.Context, peer int, term uint64) {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.observeTerm(response.Term)
-	if n.role != leader || n.term != term || response.Term != term {
+	if !n.observeTerm(response.Term) || n.role != leader || n.term != term || response.Term != term {
 		return
 	}
 	if response.Success {
@@ -72,8 +66,7 @@ func (n *Node) replicate(ctx context.Context, peer int, term uint64) {
 func (n *Node) apply(req appendRequest) rpcResponse {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.observeTerm(req.Term)
-	if req.Term < n.term {
+	if !n.observeTerm(req.Term) || req.Term < n.term {
 		return rpcResponse{Term: n.term}
 	}
 	n.role = follower
@@ -89,21 +82,12 @@ func (n *Node) apply(req appendRequest) rpcResponse {
 		return rpcResponse{Term: n.term, NextIndex: req.PrevIndex}
 	}
 	if entry := req.Entry; entry != nil {
-		if entry.Index <= uint64(len(n.log)) {
-			local := n.log[entry.Index-1]
-			if local.Term == entry.Term && local.Command.Key == entry.Command.Key && bytes.Equal(local.Command.Value, entry.Command.Value) {
-				return rpcResponse{Term: n.term, Success: true}
-			}
-			// Commands are applied immediately, so removing a suffix also requires
-			// undoing its effects on the local key-value store.
-			clear(n.log[entry.Index-1:])
-			n.log = n.log[:entry.Index-1]
-			n.store = memory.New()
-			for _, retained := range n.log {
-				n.store.Put(retained.Command.Key, retained.Command.Value)
-			}
+		if entry.Index <= uint64(len(n.log)) && sameEntry(n.log[entry.Index-1], *entry) {
+			return rpcResponse{Term: n.term, Success: true}
 		}
-		n.appendCommand(entry.Command, entry.Term)
+		if !n.writeEntry(*entry) {
+			return rpcResponse{Term: n.term}
+		}
 	}
 	return rpcResponse{Term: n.term, Success: true}
 }
