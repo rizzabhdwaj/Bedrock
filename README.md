@@ -126,9 +126,10 @@ Each response reflects one node at the time it was sampled. As with `/kv` and `/
 
 | Path | Responsibility |
 | --- | --- |
-| [`KV/cmd/bedrock/`](KV/cmd/bedrock/) | Go server and public HTTP handlers |
+| [`KV/cmd/bedrock/`](KV/cmd/bedrock/) | Server startup and route wiring |
 | [`KV/cmd/bedrockctl/`](KV/cmd/bedrockctl/) | Command-line client |
-| [`KV/internals/raft/`](KV/internals/raft/) | Elections, heartbeats, write forwarding, and log replication |
+| [`KV/internals/raft/`](KV/internals/raft/) | Consensus, peer RPCs, and WAL recovery |
+| [`KV/internals/server/`](KV/internals/server/) | Client and dashboard HTTP endpoints |
 | [`KV/internals/storage/`](KV/internals/storage/) | In-memory key-value store |
 | [`dashboard/`](dashboard/) | React UI and Vite WebSocket bridge |
 

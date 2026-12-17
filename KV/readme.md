@@ -84,7 +84,7 @@ Writes wait for a majority to persist the entry before the leader applies it and
 
 ## Write-ahead log
 
-Each node syncs its WAL before acknowledging replication. The file is one command per line:
+The Raft log is the ordered list of entries the nodes replicate. Bedrock keeps it in memory while running and saves it on disk as a write-ahead log (WAL). Each node syncs its WAL before acknowledging replication. The file is one command per line:
 
 ```text
 PUT name Rishu
@@ -166,13 +166,14 @@ bedrock/
 │   └── bedrockctl/
 ├── internals/
 │   ├── raft/
+│   ├── server/
 │   └── storage/
 ├── go.mod
 ├── run-instances.sh
 └── readme.md
 ```
 
-The project structure will evolve as additional subsystems are implemented.
+Add client-facing routes in `internals/server/` and work on the key-value store in `internals/storage/`. Consensus and its WAL live in `internals/raft/`.
 
 ## Getting Started
 
