@@ -1,1 +1,18 @@
-# MVCC Implimentation in 
+--  lets first identify the problem that mvcc solves by running test on the software before getting into implimenting the technique 
+
+# MVCC Implimentation in Bedrock 
+
+# Etcd approach  (Rev method)
+- stores different value of the same key and keep them in the database by incrementing `rev`'s 
+- if there's some kinda worker removing the old `rev`s as per the configuration 
+
+# Postgres approach (Snapshot)  
+
+## Use's meta data like 
+    ```
+    // for every entry (tuple)
+      TransactionId xmin;
+      TransactionId xmax;
+      ItemPointerData ctid;
+    ```
+## 
