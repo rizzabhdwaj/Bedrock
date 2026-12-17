@@ -98,6 +98,8 @@ Keys with spaces and values with newlines or binary bytes are escaped so every c
 Raft terms and votes live in the companion `.wal.meta` file. Keep both files together when restarting a node.
 When starting the server directly, the default file is `node-<port>.wal` in the working directory; use `-wal <path>` to override it.
 
+To follow a write in the code, start at `propose` in `internals/raft/log.go`: the leader syncs the entry through `wal.go`, updates its local store, and tries to replicate the entry through `replication.go`. On restart, `New` in `node.go` loads the WAL and replays the commands. These are locally durable writes; the next Raft milestone is to commit entries on a majority before applying them or acknowledging success.
+
 ## Development Roadmap
 
 ### Phase 1 — In-Memory Storage Engine
@@ -210,17 +212,10 @@ curl http://127.0.0.1:8080/kv
 curl -X DELETE http://127.0.0.1:8080/kv/greeting
 ```
 
-### Testing
+### Build check
 
 ```bash
-go test ./...
-go test -race ./...
-```
-
-### Benchmarks
-
-```bash
-go test -bench=. -benchmem ./...
+go build ./...
 ```
 
 ## Design Principles

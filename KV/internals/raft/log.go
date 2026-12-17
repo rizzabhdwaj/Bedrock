@@ -70,11 +70,9 @@ func (n *Node) applyCommand(command Command) {
 
 // The caller holds n.mu. Persist before changing the log or store in memory.
 func (n *Node) writeEntry(entry Entry) bool {
-	if n.wal != nil {
-		if err := n.wal.writeEntry(entry); err != nil {
-			n.failWAL(err)
-			return false
-		}
+	if err := n.wal.writeEntry(entry); err != nil {
+		n.failWAL(err)
+		return false
 	}
 	prefix := entry.Index - 1
 	if prefix < uint64(len(n.log)) {

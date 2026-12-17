@@ -80,8 +80,8 @@ type Node struct {
 	client  http.Client
 }
 
-// New creates an in-memory node. Ports are node IDs and membership is fixed.
-func New(port int, peerPorts string) (*Node, error) {
+// New restores a WAL-backed node. Ports are node IDs and membership is fixed.
+func New(port int, peerPorts, walPath string) (*Node, error) {
 	peers := make(map[int]string)
 	if peerPorts != "" {
 		for _, value := range strings.Split(peerPorts, ",") {
@@ -94,30 +94,19 @@ func New(port int, peerPorts string) (*Node, error) {
 			}
 		}
 	}
+	w, entries, err := openWAL(walPath)
+	if err != nil {
+		return nil, fmt.Errorf("open WAL %q: %w", walPath, err)
+	}
 	n := &Node{
 		id: port, peers: peers, store: memory.New(), role: follower,
 		active: make(map[int]bool),
 		peerMu: make(map[int]*sync.Mutex, len(peers)),
+		wal:    w, log: entries, term: w.meta.Term, votedFor: w.meta.VotedFor,
 	}
 	for id := range peers {
 		n.peerMu[id] = new(sync.Mutex)
 	}
-	n.resetTimer()
-	return n, nil
-}
-
-// NewWithWAL restores the node's log, key-value store, and election state.
-func NewWithWAL(port int, peerPorts, path string) (*Node, error) {
-	n, err := New(port, peerPorts)
-	if err != nil {
-		return nil, err
-	}
-	w, entries, err := openWAL(path)
-	if err != nil {
-		return nil, fmt.Errorf("open WAL %q: %w", path, err)
-	}
-	n.wal, n.log = w, entries
-	n.term, n.votedFor = w.meta.Term, w.meta.VotedFor
 	for _, entry := range entries {
 		n.applyCommand(entry.Command)
 	}
@@ -179,13 +168,14 @@ func (n *Node) observeTerm(term uint64) bool {
 }
 
 func (n *Node) setHardState(term uint64, vote int) bool {
-	if n.wal != nil && (term != n.term || vote != n.votedFor) {
-		meta := n.wal.meta
-		meta.Term, meta.VotedFor = term, vote
-		if err := n.wal.saveMetadata(meta); err != nil {
-			n.failWAL(err)
-			return false
-		}
+	if term == n.term && vote == n.votedFor {
+		return true
+	}
+	meta := n.wal.meta
+	meta.Term, meta.VotedFor = term, vote
+	if err := n.wal.saveMetadata(meta); err != nil {
+		n.failWAL(err)
+		return false
 	}
 	n.term, n.votedFor = term, vote
 	return true

@@ -33,7 +33,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	node, err := raft.NewWithWAL(*port, *peers, *walPath)
+	node, err := raft.New(*port, *peers, *walPath)
 	if err != nil {
 		log.Fatal(err)
 	}

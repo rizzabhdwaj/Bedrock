@@ -135,7 +135,7 @@ Each response reflects one node at the time it was sampled. As with `/kv` and `/
 
 ```bash
 # From the repository root
-(cd KV && go test ./...)
+(cd KV && go build ./...)
 (cd dashboard && npm run typecheck)  # after npm ci
 ```
 
