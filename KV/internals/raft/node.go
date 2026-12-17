@@ -31,18 +31,19 @@ type Info struct {
 
 // NodeSnapshot is the JSON representation of a node's local state.
 type NodeSnapshot struct {
-	ID       int                                 `json:"id"`
-	Peers    map[int]string                      `json:"peers"`
-	Store    map[string][]byte                   `json:"store"`
-	Role     string                              `json:"role"`
-	Term     uint64                              `json:"term"`
-	VotedFor int                                 `json:"voted_for"`
-	LeaderID int                                 `json:"leader_id"`
-	Deadline time.Time                           `json:"election_deadline"`
-	Votes    map[int]bool                        `json:"votes"`
-	Active   map[int]bool                        `json:"active"`
-	Log      []Entry                             `json:"log"`
-	Progress map[int]ReplicationProgressSnapshot `json:"progress"`
+	ID          int                                 `json:"id"`
+	Peers       map[int]string                      `json:"peers"`
+	Store       map[string][]byte                   `json:"store"`
+	Role        string                              `json:"role"`
+	Term        uint64                              `json:"term"`
+	VotedFor    int                                 `json:"voted_for"`
+	LeaderID    int                                 `json:"leader_id"`
+	Deadline    time.Time                           `json:"election_deadline"`
+	Votes       map[int]bool                        `json:"votes"`
+	Active      map[int]bool                        `json:"active"`
+	Log         []Entry                             `json:"log"`
+	CommitIndex uint64                              `json:"commit_index"`
+	Progress    map[int]ReplicationProgressSnapshot `json:"progress"`
 }
 
 type ReplicationProgressSnapshot struct {
@@ -60,24 +61,24 @@ type Node struct {
 	peers map[int]string
 	store *memory.KV_Store
 
-	mu       sync.Mutex
-	role     string
-	term     uint64
-	votedFor int
-	leaderID int
-	deadline time.Time
-	votes    map[int]bool
-	active   map[int]bool
-	log      []Entry
-	wal      *wal
-	walErr   error
+	mu          sync.Mutex
+	role        string
+	term        uint64
+	votedFor    int
+	leaderID    int
+	deadline    time.Time
+	votes       map[int]bool
+	active      map[int]bool
+	log         []Entry
+	commitIndex uint64
+	wal         *wal
+	walErr      error
 	// progress is keyed by peer ID and exists only while this node is leader.
 	// Like the log and election state, it is protected by mu.
 	progress map[int]replicationProgress
 
-	writeMu sync.Mutex          // Serialize client proposals.
-	peerMu  map[int]*sync.Mutex // Serialize append RPCs to each peer.
-	client  http.Client
+	peerMu map[int]*sync.Mutex // Serialize append RPCs to each peer.
+	client http.Client
 }
 
 // New restores a WAL-backed node. Ports are node IDs and membership is fixed.
@@ -103,11 +104,12 @@ func New(port int, peerPorts, walPath string) (*Node, error) {
 		active: make(map[int]bool),
 		peerMu: make(map[int]*sync.Mutex, len(peers)),
 		wal:    w, log: entries, term: w.meta.Term, votedFor: w.meta.VotedFor,
+		commitIndex: w.meta.CommitIndex,
 	}
 	for id := range peers {
 		n.peerMu[id] = new(sync.Mutex)
 	}
-	for _, entry := range entries {
+	for _, entry := range entries[:n.commitIndex] {
 		n.applyCommand(entry.Command)
 	}
 	n.resetTimer()
@@ -136,7 +138,7 @@ func (n *Node) Snapshot() NodeSnapshot {
 		ID: n.id, Peers: maps.Clone(n.peers), Store: n.store.Snapshot(),
 		Role: n.role, Term: n.term, VotedFor: n.votedFor, LeaderID: n.leaderID,
 		Deadline: n.deadline, Votes: maps.Clone(n.votes), Active: maps.Clone(n.active),
-		Log: n.copyLog(), Progress: progress,
+		Log: n.copyLog(), Progress: progress, CommitIndex: n.commitIndex,
 	}
 }
 

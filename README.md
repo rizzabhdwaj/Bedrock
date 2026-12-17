@@ -2,7 +2,7 @@
 
 Bedrock is an experimental distributed key-value store written in Go, with a React dashboard for watching a local cluster. It’s a hands-on way to explore Raft-style leader elections, write forwarding, and what happens when replicas miss updates.
 
-**Current status:** Each node persists its log to a text WAL and rebuilds its in-memory key-value store on restart. Elections require a majority, but writes do not wait for quorum commits. Reads are node-local and may disagree across nodes.
+**Current status:** Each node persists its log to a text WAL. Writes wait for a majority to save the entry, and each node applies only committed entries. Reads are node-local and may lag behind the leader.
 
 ## Quick start
 
@@ -85,7 +85,7 @@ sequenceDiagram
 
     C->>F: PUT /kv/greeting
     F->>L: POST /raft/propose
-    L->>L: Sync WAL and update local store
+    L->>L: Sync WAL
     par Replicate to peers
         L->>F: POST /raft/apply (previous index and term, next entry)
         F-->>L: Acknowledge matching prefix
@@ -93,11 +93,12 @@ sequenceDiagram
         L->>P: POST /raft/apply (previous index and term, next entry)
         P-->>L: Acknowledge matching prefix
     end
-    L-->>F: Success if still leader in the same term
+    L->>L: After majority, persist commit index and apply
+    L-->>F: Success after commit
     F-->>C: 204 No Content on success
 ```
 
-A write sent directly to the leader skips the forwarding step. A successful response means the leader persisted and applied the write locally and still considered itself leader after the replication attempts. It does not mean a majority applied the write. A restarted node replays its WAL, and the leader retries lagging followers in the background.
+A write sent directly to the leader skips the forwarding step. Success means a majority persisted the entry and the leader applied it. Followers apply it when the leader tells them it committed. A timed-out entry may still commit later. On restart, a node replays through its saved commit index.
 
 ## HTTP API
 
@@ -119,7 +120,7 @@ for port in {8080..8084}; do
 done
 ```
 
-Each response reflects one node at the time it was sampled. As with `/kv` and `/log`, byte values are base64-encoded. On the leader, `progress` tracks each follower: `match_index` is the end of the last confirmed matching prefix (`0` means none confirmed), and `next_index` is the next log position the leader will try. These are replication counters, not commit indexes.
+Each response reflects one node at the time it was sampled. As with `/kv` and `/log`, byte values are base64-encoded. `commit_index` is the last entry applied to that node’s store. On the leader, `progress` tracks each follower: `match_index` is the end of the last confirmed matching prefix (`0` means none confirmed), and `next_index` is the next log position the leader will try.
 
 ## Repository layout
 

@@ -80,12 +80,11 @@ curl -fsS http://127.0.0.1:8084/kv
 curl -fsS http://127.0.0.1:8084/log
 ```
 
-Writes are applied locally before replication and are not quorum-committed.
-Leaders retry missing entries and replace conflicting follower log suffixes when an incoming entry conflicts. Reads are local.
+Writes wait for a majority to persist the entry before the leader applies it and replies. Leaders retry missing entries and replace conflicting uncommitted suffixes. Reads are local and may lag behind the leader.
 
 ## Write-ahead log
 
-Each node syncs its WAL before applying a command. The file is one command per line:
+Each node syncs its WAL before acknowledging replication. The file is one command per line:
 
 ```text
 PUT name Rishu
@@ -95,10 +94,12 @@ DELETE name
 ```
 
 Keys with spaces and values with newlines or binary bytes are escaped so every command stays on one line.
-Raft terms and votes live in the companion `.wal.meta` file. Keep both files together when restarting a node.
+Raft terms, votes, and the commit index live in the companion `.wal.meta` file. Keep both files together when restarting a node.
 When starting the server directly, the default file is `node-<port>.wal` in the working directory; use `-wal <path>` to override it.
 
-To follow a write in the code, start at `propose` in `internals/raft/log.go`: the leader syncs the entry through `wal.go`, updates its local store, and tries to replicate the entry through `replication.go`. On restart, `New` in `node.go` loads the WAL and replays the commands. These are locally durable writes; the next Raft milestone is to commit entries on a majority before applying them or acknowledging success.
+To follow a write, start at `propose` in `internals/raft/log.go`: it saves the entry and waits. `advanceCommit` in `replication.go` checks which index a majority has stored. When that index is from the current term, `commitTo` applies all newly committed entries. The leader sends its commit index in append requests and heartbeats.
+
+On restart, only the saved committed prefix is applied. Older WALs have no commit index, so their entries remain in the log and are applied only once a new write commits their prefix. A new leader can likewise confirm an older prefix by committing a write in its current term.
 
 ## Development Roadmap
 
@@ -133,7 +134,7 @@ To follow a write in the code, start at `propose` in `internals/raft/log.go`: th
 - [ ] Raft implementation
 - [x] Leader election
 - [x] Log replication with follower catch-up
-- [ ] Quorum-based commitment
+- [x] Quorum-based commitment
 - [x] Follower log conflict repair
 - [x] Automatic leader re-election
 - [ ] Snapshot installation

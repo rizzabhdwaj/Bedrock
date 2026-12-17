@@ -154,10 +154,7 @@ export default function App() {
           </form>
           <p role="status" className={write?.status}>{write?.text}</p>
           <dl>
-            <dt>Accepted</dt><dd>HTTP 204 from the target node; followers can forward writes.</dd>
-            <dt>Replicated</dt><dd>Inspect matching entries in peer logs; the response has no replication acknowledgement.</dd>
-            <dt>Applied</dt><dd>Inspect the value on each node. Updates are applied locally after they are logged.</dd>
-            <dt>Committed</dt><dd>Unavailable: Bedrock does not quorum-commit writes.</dd>
+            <dt>Committed</dt><dd>HTTP 204 means a majority saved the entry and the leader applied it. Followers may apply it later.</dd>
           </dl>
         </section>
 
@@ -188,7 +185,7 @@ export default function App() {
           </table></div>
         )}
       </section>
-      <p className="hint">Unavailable in the dashboard: commit index, peer connectivity and a backend event stream.</p>
+      <p className="hint">Inspect a node’s <code>/node</code> endpoint for its commit index.</p>
     </main>
   )
 }

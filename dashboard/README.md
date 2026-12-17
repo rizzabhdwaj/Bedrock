@@ -27,6 +27,6 @@ The React UI and Vite-side bridge share their WebSocket message types in `protoc
 ## What the backend does not report
 
 - **Per-key GET:** An exact per-key backend read would need a new route; the KV explorer can filter the existing node-local snapshot.
-- **Commit and apply watermarks:** Writes are applied locally before replication and do not wait for quorum commits. There is no separate applied index.
+- **Commit index:** The `/node` API reports `commit_index`, the last entry applied locally. The dashboard does not poll it.
 - **Peer connectivity and replication progress:** Dashboard reachability only checks `/info`. The leader reports per-peer replication progress in `/node`, but the dashboard compares sampled log positions directly.
-- **Backend events:** The live feed records sampled role, term, reachability and log changes, plus dashboard request outcomes. An authoritative event stream would require instrumentation in the election and replication paths. Commit events are unavailable.
+- **Backend events:** The live feed records sampled role, term, reachability and log changes, plus dashboard request outcomes. An authoritative event stream would require instrumentation in the election and replication paths.

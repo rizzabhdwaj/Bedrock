@@ -5,17 +5,17 @@ import (
 	"context"
 	"errors"
 	"time"
-
-	memory "github.com/rishabh1244/bedrock/internals/storage"
 )
 
 const MaxValueSize = 1 << 20 // 1 MiB
+const commitTimeout = 750 * time.Millisecond
 
 var (
 	ErrNoLeader       = errors.New("leader is unavailable")
 	ErrForward        = errors.New("leader did not accept the write")
 	ErrWAL            = errors.New("write-ahead log is unavailable")
 	ErrInvalidCommand = errors.New("invalid Raft command")
+	ErrCommitTimeout  = errors.New("write did not reach a majority before the deadline; it may still commit")
 )
 
 type Command struct {
@@ -68,7 +68,7 @@ func (n *Node) applyCommand(command Command) {
 	}
 }
 
-// The caller holds n.mu. Persist before changing the log or store in memory.
+// The caller holds n.mu. Appending does not apply the command.
 func (n *Node) writeEntry(entry Entry) bool {
 	if err := n.wal.writeEntry(entry); err != nil {
 		n.failWAL(err)
@@ -78,15 +78,29 @@ func (n *Node) writeEntry(entry Entry) bool {
 	if prefix < uint64(len(n.log)) {
 		clear(n.log[prefix:])
 		n.log = n.log[:prefix]
-		n.store = memory.New()
-		for _, retained := range n.log {
-			n.applyCommand(retained.Command)
-		}
 	}
 	entry.Command.Value = append([]byte{}, entry.Command.Value...)
 	entry.digest = entryDigest(entry)
 	n.log = append(n.log, entry)
-	n.applyCommand(entry.Command)
+	return true
+}
+
+// The caller holds n.mu. Persist the commit index before applying commands so
+// a restart can rebuild the store from the same committed prefix.
+func (n *Node) commitTo(index uint64) bool {
+	if index <= n.commitIndex {
+		return true
+	}
+	meta := n.wal.meta
+	meta.CommitIndex = index
+	if err := n.wal.saveMetadata(meta); err != nil {
+		n.failWAL(err)
+		return false
+	}
+	for _, entry := range n.log[n.commitIndex:index] {
+		n.applyCommand(entry.Command)
+	}
+	n.commitIndex = index
 	return true
 }
 
@@ -106,9 +120,12 @@ func (n *Node) Put(ctx context.Context, command Command) error {
 	info := n.Info()
 	request := commandRequest{Term: info.Term, NodeID: n.id, Command: command}
 	if info.Role == leader {
-		response := n.propose(request)
+		response := n.propose(ctx, request)
 		if response.WALFailed {
 			return ErrWAL
+		}
+		if response.CommitTimeout {
+			return ErrCommitTimeout
 		}
 		if !response.Success {
 			return ErrNoLeader
@@ -119,7 +136,7 @@ func (n *Node) Put(ctx context.Context, command Command) error {
 	if !ok {
 		return ErrNoLeader
 	}
-	response, err := n.call(ctx, address+"/raft/propose", request, 500*time.Millisecond)
+	response, err := n.call(ctx, address+"/raft/propose", request, 2*commitTimeout)
 	if err != nil {
 		return ErrForward
 	}
@@ -129,17 +146,17 @@ func (n *Node) Put(ctx context.Context, command Command) error {
 	if !ok || response.WALFailed {
 		return ErrWAL
 	}
+	if response.CommitTimeout {
+		return ErrCommitTimeout
+	}
 	if !response.Success {
 		return ErrForward
 	}
 	return nil
 }
 
-// this is the leader’s write path. It applies a command locally, sends it to the other nodes, then checks whether it’s still the leader.
-func (n *Node) propose(req commandRequest) rpcResponse {
-	n.writeMu.Lock()
-	defer n.writeMu.Unlock()
-
+// Append locally, then wait for the replication loop to commit this entry.
+func (n *Node) propose(ctx context.Context, req commandRequest) rpcResponse {
 	n.mu.Lock()
 	if !n.observeTerm(req.Term) {
 		term := n.term
@@ -151,25 +168,31 @@ func (n *Node) propose(req commandRequest) rpcResponse {
 		n.mu.Unlock()
 		return rpcResponse{Term: term}
 	}
-	if !n.writeEntry(Entry{Index: uint64(len(n.log)) + 1, Term: term, Command: req.Command}) {
+	index := uint64(len(n.log)) + 1
+	if !n.writeEntry(Entry{Index: index, Term: term, Command: req.Command}) {
 		n.mu.Unlock()
 		return rpcResponse{Term: term, WALFailed: true}
 	}
+	n.advanceCommit() // A single-node cluster already has a majority.
 	n.mu.Unlock()
 
-	// Try each peer once before returning. The leader loop retries lagging peers.
-	done := make(chan struct{}, len(n.peers))
-	for id := range n.peers {
-		go func() {
-			n.replicate(context.Background(), id, term)
-			done <- struct{}{}
-		}()
+	ctx, cancel := context.WithTimeout(ctx, commitTimeout)
+	defer cancel()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		n.mu.Lock()
+		stillLeader := n.term == term && n.role == leader
+		response := rpcResponse{Term: n.term, Success: stillLeader && n.commitIndex >= index, WALFailed: n.walErr != nil}
+		n.mu.Unlock()
+		if !stillLeader || response.Success {
+			return response
+		}
+		select {
+		case <-ctx.Done():
+			response.CommitTimeout = true
+			return response
+		case <-ticker.C:
+		}
 	}
-	for range n.peers {
-		<-done
-	}
-
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return rpcResponse{Term: n.term, Success: n.term == term && n.role == leader, WALFailed: n.walErr != nil}
 }

@@ -1,13 +1,17 @@
 package raft
 
-import "context"
+import (
+	"context"
+	"slices"
+)
 
 type appendRequest struct {
-	Term      uint64 `json:"term"`
-	LeaderID  int    `json:"leader_id"`
-	PrevIndex uint64 `json:"prev_index"`
-	PrevTerm  uint64 `json:"prev_term"`
-	Entry     *Entry `json:"entry,omitempty"` // An empty request serves as a heartbeat.
+	Term         uint64 `json:"term"`
+	LeaderID     int    `json:"leader_id"`
+	PrevIndex    uint64 `json:"prev_index"`
+	PrevTerm     uint64 `json:"prev_term"`
+	LeaderCommit uint64 `json:"leader_commit"`
+	Entry        *Entry `json:"entry,omitempty"` // An empty request serves as a heartbeat.
 }
 
 func (n *Node) sendAppend(ctx context.Context, peer int, term uint64) {
@@ -28,7 +32,7 @@ func (n *Node) replicate(ctx context.Context, peer int, term uint64) {
 		return
 	}
 	progress := n.progress[peer]
-	req := appendRequest{Term: term, LeaderID: n.id, PrevIndex: progress.nextIndex - 1}
+	req := appendRequest{Term: term, LeaderID: n.id, PrevIndex: progress.nextIndex - 1, LeaderCommit: n.commitIndex}
 	if req.PrevIndex > 0 {
 		req.PrevTerm = n.log[req.PrevIndex-1].Term
 	}
@@ -47,6 +51,7 @@ func (n *Node) replicate(ctx context.Context, peer int, term uint64) {
 	if !n.observeTerm(response.Term) || n.role != leader || n.term != term || response.Term != term {
 		return
 	}
+	previousMatch := progress.matchIndex
 	if response.Success {
 		progress.matchIndex = req.PrevIndex
 		if req.Entry != nil {
@@ -61,6 +66,23 @@ func (n *Node) replicate(ctx context.Context, peer int, term uint64) {
 		}
 	}
 	n.progress[peer] = progress
+	if progress.matchIndex > previousMatch {
+		n.advanceCommit()
+	}
+}
+
+// The caller holds n.mu and is leader. Include the leader's own WAL in the vote.
+func (n *Node) advanceCommit() {
+	matched := []uint64{n.lastEntry().Index}
+	for _, peer := range n.progress {
+		matched = append(matched, peer.matchIndex)
+	}
+	slices.Sort(matched)
+	// This is the highest index stored by a strict majority.
+	index := matched[(len(matched)-1)/2]
+	if index > n.commitIndex && n.log[index-1].Term == n.term {
+		n.commitTo(index)
+	}
 }
 
 func (n *Node) apply(req appendRequest) rpcResponse {
@@ -81,13 +103,17 @@ func (n *Node) apply(req appendRequest) rpcResponse {
 	if req.PrevIndex > 0 && n.log[req.PrevIndex-1].Term != req.PrevTerm {
 		return rpcResponse{Term: n.term, NextIndex: req.PrevIndex}
 	}
+	matched := req.PrevIndex
 	if entry := req.Entry; entry != nil {
-		if entry.Index <= uint64(len(n.log)) && sameEntry(n.log[entry.Index-1], *entry) {
-			return rpcResponse{Term: n.term, Success: true}
+		if entry.Index > uint64(len(n.log)) || !sameEntry(n.log[entry.Index-1], *entry) {
+			if entry.Index <= n.commitIndex || !n.writeEntry(*entry) {
+				return rpcResponse{Term: n.term}
+			}
 		}
-		if !n.writeEntry(*entry) {
-			return rpcResponse{Term: n.term}
-		}
+		matched = entry.Index
+	}
+	if !n.commitTo(min(req.LeaderCommit, matched)) {
+		return rpcResponse{Term: n.term}
 	}
 	return rpcResponse{Term: n.term, Success: true}
 }

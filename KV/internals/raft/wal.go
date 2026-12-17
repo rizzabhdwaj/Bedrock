@@ -13,9 +13,10 @@ import (
 )
 
 type walMetadata struct {
-	Term     uint64   `json:"term"`
-	VotedFor int      `json:"voted_for"`
-	Terms    []uint64 `json:"entry_terms"`
+	Term        uint64   `json:"term"`
+	VotedFor    int      `json:"voted_for"`
+	Terms       []uint64 `json:"entry_terms"`
+	CommitIndex uint64   `json:"commit_index"`
 }
 
 type wal struct {
@@ -69,6 +70,9 @@ func openWAL(path string) (*wal, []Entry, error) {
 		w.ends = append(w.ends, offset)
 	}
 	// Metadata is written before commands, so any surplus terms are unused.
+	if w.meta.CommitIndex > uint64(len(entries)) {
+		return nil, nil, errors.New("WAL is missing committed entries")
+	}
 	w.meta.Terms = w.meta.Terms[:len(entries)]
 	return w, entries, nil
 }

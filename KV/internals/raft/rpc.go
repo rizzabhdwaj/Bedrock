@@ -11,10 +11,11 @@ import (
 )
 
 type rpcResponse struct {
-	Term      uint64 `json:"term"`
-	Success   bool   `json:"success"`
-	NextIndex uint64 `json:"next_index,omitempty"` // Retry hint for a rejected append.
-	WALFailed bool   `json:"wal_failed,omitempty"`
+	Term          uint64 `json:"term"`
+	Success       bool   `json:"success"`
+	NextIndex     uint64 `json:"next_index,omitempty"` // Retry hint for a rejected append.
+	WALFailed     bool   `json:"wal_failed,omitempty"`
+	CommitTimeout bool   `json:"commit_timeout,omitempty"`
 }
 
 func (n *Node) RegisterRPC(mux *http.ServeMux) {
@@ -27,7 +28,7 @@ func (n *Node) RegisterRPC(mux *http.ServeMux) {
 	mux.HandleFunc("POST /raft/propose", func(w http.ResponseWriter, r *http.Request) {
 		var req commandRequest
 		if n.readCommand(w, r, &req) {
-			writeRPC(w, n.propose(req))
+			writeRPC(w, n.propose(r.Context(), req))
 		}
 	})
 	mux.HandleFunc("POST /raft/apply", func(w http.ResponseWriter, r *http.Request) {
