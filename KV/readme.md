@@ -44,6 +44,15 @@ exchange votes and heartbeats over HTTP, and three votes elect a leader. Send
 a write to any node: followers forward it to the leader, which applies it and
 replicates it to the other nodes. Press Ctrl+C to stop the cluster.
 
+## k6 chaos run
+
+With all five nodes already running, run `./chaos-test.sh`. It seeds 1,500 unique
+keys, then runs random PUT/DELETE traffic for 60 seconds and terminates the
+current leader after 20 seconds. It prints successful and failed writes and
+deletes for both phases. Set `TARGET_KEYS`, `VUS`, `K6_DURATION`,
+`CHAOS_AFTER_SECONDS`, or `START_PORT` to change the run. The killed node stays
+down; restart it with `./start-node.sh <port>` after the test.
+
 On Linux, stop and restart an individual node from this directory using its port
 as its ID:
 
