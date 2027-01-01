@@ -29,7 +29,7 @@ export const options = mode === 'populate'
         churn: {
           executor: 'constant-vus',
           vus: Number(__ENV.VUS || 20),
-          duration: __ENV.K6_DURATION || '60s',
+          duration: __ENV.CHAOS_DURATION || '60s',
         },
       },
     }

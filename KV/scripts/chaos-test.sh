@@ -7,7 +7,7 @@ source "$script_dir/node-process.sh"
 start_port=${START_PORT:-8080}
 target_keys=${TARGET_KEYS:-1500}
 vus=${VUS:-20}
-duration=${K6_DURATION:-60s}
+duration=${CHAOS_DURATION:-60s}
 chaos_after=${CHAOS_AFTER_SECONDS:-20}
 
 for command in k6 curl python3; do
@@ -42,7 +42,7 @@ printf 'Seeding %s unique keys across ports %s-%s…\n' "$target_keys" "$start_p
 k6 run "${common[@]}" --env MODE=populate --env "SUMMARY_FILE=$summary_dir/populate.json" "$script_dir/../chaos.js"
 
 printf 'Running random PUT/DELETE traffic for %s; leader will be killed after %ss.\n' "$duration" "$chaos_after"
-k6 run "${common[@]}" --env MODE=churn --env "K6_DURATION=$duration" --env "SUMMARY_FILE=$summary_dir/churn.json" "$script_dir/../chaos.js" &
+k6 run "${common[@]}" --env MODE=churn --env "CHAOS_DURATION=$duration" --env "SUMMARY_FILE=$summary_dir/churn.json" "$script_dir/../chaos.js" &
 k6_pid=$!
 sleep "$chaos_after"
 
@@ -72,6 +72,15 @@ if [[ -n $leader_port ]]; then
     }
     printf 'Killing leader :%s (PID %s) during load.\n' "$leader_port" "$leader_pid"
     kill -TERM "$leader_pid"
+    revive_delay=$((RANDOM % 10 + 1))
+    printf 'Reviving node :%s after a random %ss outage.\n' "$leader_port" "$revive_delay"
+    sleep "$revive_delay"
+    if node_start "$leader_port"; then
+        printf 'Node :%s is back in the cluster.\n' "$leader_port"
+    else
+        printf 'Could not revive node :%s.\n' "$leader_port" >&2
+        revive_failed=1
+    fi
 else
     printf 'No leader found to kill; continuing load result collection.\n' >&2
 fi
@@ -97,3 +106,5 @@ print(f"  failed PUTs: {total['failed_puts']}")
 print(f"  successful DELETEs: {total['successful_deletes']}")
 print(f"  failed DELETEs: {total['failed_deletes']}")
 PY
+
+if [[ ${revive_failed:-0} == 1 ]]; then exit 1; fi
