@@ -4,7 +4,7 @@ import type { Duplex } from 'node:stream'
 import type { Plugin, PreviewServer, ViteDevServer } from 'vite'
 import { WebSocket, WebSocketServer } from 'ws'
 import { errorMessage, readLog, readValues, sampleCluster } from './cluster-state.ts'
-import type { ServerMessage, WriteResult } from './protocol.ts'
+import type { ServerMessage, WriteReply } from './protocol.ts'
 
 const MAX_VALUE_SIZE = 1024 * 1024
 
@@ -83,10 +83,14 @@ export function clusterSocket(startPort: number): Plugin {
           }
           return
         }
-        const reply = (result: WriteResult) => send(socket, { type: 'write-result', ...result })
-        if (type !== 'put' || typeof port !== 'number' || !ports.includes(port) || typeof key !== 'string' ||
+        const operation = type === 'delete' ? 'DELETE' : 'PUT'
+        const reply = (result: WriteReply) => {
+          if (result.ok) send(socket, { type: 'write-result', operation, ok: true, port: result.port })
+          else send(socket, { type: 'write-result', operation, ok: false, error: result.error })
+        }
+        if ((type !== 'put' && type !== 'delete') || typeof port !== 'number' || !ports.includes(port) || typeof key !== 'string' ||
             !key.trim() || key === '.' || key === '..' || Buffer.byteLength(key) > 1024 ||
-            typeof value !== 'string' || Buffer.byteLength(value) > MAX_VALUE_SIZE) {
+            (type === 'put' && (typeof value !== 'string' || Buffer.byteLength(value) > MAX_VALUE_SIZE))) {
           reply({ ok: false, error: 'Choose a node and a valid key (up to 1 KiB). Values are limited to 1 MiB.' })
           return
         }
@@ -97,8 +101,8 @@ export function clusterSocket(startPort: number): Plugin {
         writing = true
         try {
           const response = await fetch(`${nodeURL(port)}/kv/${encodeURIComponent(key)}`, {
-            method: 'PUT',
-            body: value,
+            method: type === 'delete' ? 'DELETE' : 'PUT',
+            body: type === 'put' ? value as string : undefined,
             redirect: 'error',
             signal: AbortSignal.timeout(2000),
           })

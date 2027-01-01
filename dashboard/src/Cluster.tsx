@@ -77,7 +77,7 @@ export function observeChanges(previous: ClusterSnapshot | null, next: ClusterSn
 }
 
 export type Observation = {
-  source: 'Health' | 'Election' | 'Log' | 'PUT' | 'GET' | 'Socket'
+  source: 'Health' | 'Election' | 'Log' | 'PUT' | 'DELETE' | 'GET' | 'Socket'
   text: string
   tone?: 'ok' | 'warn' | 'error'
   at?: number

@@ -64,9 +64,10 @@ export default function App() {
           previous.current = message
           setSnapshot(message)
         } else if (message.type === 'write-result') {
-          const text = message.ok ? `Accepted · :${message.port} returned HTTP 204` : message.error
+          const text = message.ok ? `${message.operation} accepted · :${message.port} returned HTTP 204` : message.error
           setWrite({ text, status: message.ok ? 'ok' : 'error' })
-          record([{ source: 'PUT', text, tone: message.ok ? 'ok' : 'error' }])
+          record([{ source: message.operation, text, tone: message.ok ? 'ok' : 'error' }])
+          if (message.ok && message.operation === 'DELETE') send({ type: 'get-kv', port: message.port })
         } else if (message.type === 'kv-result') {
           if ('error' in message) {
             const error = `:${message.port} · ${message.error}`
@@ -113,6 +114,12 @@ export default function App() {
 
   function fetchLog(before?: number) {
     if (send({ type: 'get-log', port: Number(logPort), before })) setLog({ status: 'pending' })
+  }
+
+  function deleteKey(key: string) {
+    if (send({ type: 'delete', port: Number(readPort), key })) {
+      setWrite({ text: `Deleting ${key} on :${readPort}…`, status: 'pending' })
+    }
   }
 
   const canFetchLog = connected && isOnline(logPort) && log?.status !== 'pending'
@@ -169,7 +176,8 @@ export default function App() {
           </form>
           {read?.status === 'pending' && <p role="status">Loading node-local snapshot…</p>}
           {read?.status === 'error' && <p role="status" className="error">{read.error}</p>}
-          {read?.status === 'ready' && <ValueTable read={read.snapshot} filter={filter} setFilter={setFilter} />}
+          {read?.status === 'ready' && <ValueTable read={read.snapshot} filter={filter} setFilter={setFilter}
+            canDelete={connected && isOnline(String(read.snapshot.port)) && write?.status !== 'pending'} onDelete={deleteKey} />}
         </section>
       </div>
 
@@ -209,16 +217,22 @@ function LogOutput({ page, canFetch, onOlder }: { page: LogPage; canFetch: boole
   </>
 }
 
-function ValueTable({ read, filter, setFilter }: { read: KVSnapshot; filter: string; setFilter: (filter: string) => void }) {
+function ValueTable({ read, filter, setFilter, canDelete, onDelete }: {
+  read: KVSnapshot
+  filter: string
+  setFilter: (filter: string) => void
+  canDelete: boolean
+  onDelete: (key: string) => void
+}) {
   const entries = Object.entries(read.values)
   const matches = entries.filter(([key]) => key.includes(filter)).sort(([a], [b]) => a.localeCompare(b))
   return <>
     <p className="hint">:{read.port} snapshot at <Clock at={read.sampledAt} /> · {entries.length} keys</p>
     <label className="filter">Filter keys <input value={filter} onChange={(event) => setFilter(event.target.value)} /></label>
     {matches.length === 0 ? <p>{entries.length ? 'No matching keys.' : 'Store is empty.'}</p> : (
-      <div className="table-scroll values"><table><thead><tr><th>Key</th><th>Value</th></tr></thead>
+      <div className="table-scroll values"><table><thead><tr><th>Key</th><th>Value</th><th>Action</th></tr></thead>
         <tbody>{matches.map(([key, value]) => <tr key={key}><th scope="row"><code>{key}</code></th>
-          <td><pre>{displayValue(value)}</pre></td></tr>)}</tbody>
+          <td><pre>{displayValue(value)}</pre></td><td><button type="button" disabled={!canDelete} onClick={() => onDelete(key)}>Delete</button></td></tr>)}</tbody>
       </table></div>
     )}
   </>

@@ -12,7 +12,7 @@ import (
 
 const (
 	storeURL = "http://127.0.0.1:8080/kv"
-	usage    = "Usage: bedrockctl get | bedrockctl put <key> <value>"
+	usage    = "Usage: bedrockctl get | bedrockctl put <key> <value> | bedrockctl delete <key>"
 )
 
 func main() {
@@ -37,6 +37,12 @@ func run(args []string) error {
 			key = strings.ReplaceAll(key, ".", "%2E")
 		}
 		req, err = http.NewRequest(http.MethodPut, storeURL+"/"+key, strings.NewReader(args[2]))
+	case len(args) == 2 && args[0] == "delete" && args[1] != "":
+		key := url.PathEscape(args[1])
+		if key == "." || key == ".." {
+			key = strings.ReplaceAll(key, ".", "%2E")
+		}
+		req, err = http.NewRequest(http.MethodDelete, storeURL+"/"+key, nil)
 	default:
 		return fmt.Errorf("invalid arguments\n%s", usage)
 	}

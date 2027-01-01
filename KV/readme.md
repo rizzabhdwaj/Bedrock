@@ -199,6 +199,7 @@ Use `make build-server` or `make build-cli` to build just one binary. In a secon
 ```bash
 make run-cli ARGS='put greeting "hello world"'
 make run-cli ARGS=get
+make run-cli ARGS='delete greeting'
 ```
 
 The HTTP server listens on `127.0.0.1:8080` and replays `node-8080.wal` on startup.

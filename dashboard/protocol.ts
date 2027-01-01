@@ -24,8 +24,10 @@ export type ClientMessage =
   | { type: 'get-kv'; port: number }
   | { type: 'get-log'; port: number; before?: number }
   | { type: 'put'; port: number; key: string; value: string }
+  | { type: 'delete'; port: number; key: string }
 
-export type WriteResult = { ok: true; port: number } | { ok: false; error: string }
+export type WriteReply = { ok: true; port: number } | { ok: false; error: string }
+export type WriteResult = { operation: 'PUT' | 'DELETE' } & WriteReply
 
 export type KVSnapshot = { port: number; values: Record<string, string | null>; sampledAt: number }
 
