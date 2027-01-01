@@ -35,55 +35,35 @@ find_node() {
 
 node_start() (
     local port=$1 requested_peers=${2:-} pid=0 peers='' i
-    local state="$kv_dir/bin/node-$port.state"
-    flock -x 9
-    if [[ -f $state ]]; then read -r pid peers < "$state"; fi
-    if node_is_running "$pid" "$port" "$peers" ||
-        read -r pid _ < <(find_node "$port"); then
-        printf 'Node %s is already running (PID %s).\n' "$port" "$pid" >&2
-        return 1
-    fi
-    peers=${requested_peers:-$peers}
-    if [[ -z $peers ]]; then
+    if [[ -z $3 ]]; then
         printf 'No saved cluster membership for node %s. Start the cluster with run-instances.sh first.\n' "$port" >&2
         return 1
     fi
-
+    peers=${2:-}
     cd -- "$kv_dir/bin" || return 1
-    nohup "$node_bin" -port "$port" -peers "$peers" \
-        </dev/null >> "$kv_dir/bin/node-$port.log" 2>&1 9>&- &
+    nohup "$node_bin" -port "$port" -peers "$peers" </dev/null >/dev/null 2>&1 &
     pid=$!
-    printf '%s %s\n' "$pid" "$peers" > "$state"
     for ((i = 0; i < 30; i++)); do
-        if node_is_running "$pid" "$port" "$peers" &&
-            curl --noproxy '*' -fsS --max-time 0.2 "http://127.0.0.1:$port/info" >/dev/null 2>&1; then
-            printf 'Started node %s (PID %s). Log: %s/bin/node-%s.log\n' "$port" "$pid" "$kv_dir" "$port"
+        if curl --noproxy '*' -fsS --max-time 0.2 "http://127.0.0.1:$port/info" >/dev/null 2>&1; then
             return 0
         fi
         kill -0 "$pid" 2>/dev/null || break
         sleep 0.05
     done
-    if node_is_running "$pid" "$port" "$peers"; then kill -TERM "$pid"; fi
-    printf 'Node %s did not start. Check %s/bin/node-%s.log\n' "$port" "$kv_dir" "$port" >&2
+    if kill -0 "$pid" 2>/dev/null; then kill -TERM "$pid"; fi
+    printf 'Node %s did not start.\n' "$port" >&2
     return 1
-) 9> "$kv_dir/bin/node-$1.lock"
+)
 
 node_stop() (
-    local port=$1 expected_peers=${2:-} pid=0 peers='' i
-    local state="$kv_dir/bin/node-$port.state"
-    flock -x 9
-    if [[ -f $state ]]; then read -r pid peers < "$state"; fi
-    if [[ -n $expected_peers && $peers != "$expected_peers" ]]; then return 1; fi
-    if ! node_is_running "$pid" "$port" "$peers"; then
-        if [[ -n $expected_peers ]] || ! read -r pid peers < <(find_node "$port"); then
-            printf 'No running Bedrock node found for port %s in this checkout.\n' "$port" >&2
-            return 1
-        fi
-        printf '%s %s\n' "$pid" "$peers" > "$state"
+    local port=$1 expected_peers=${2:-}
+    if ! node_is_running "" "$port"; then
+        printf 'Node %s is not running.\n' "$port" >&2
+        return 1
     fi
-    kill -TERM "$pid"
+    kill -TERM "$port"
     for ((i = 0; i < 40; i++)); do
-        if ! node_is_running "$pid" "$port" "$peers"; then
+        if ! node_is_running "" "$port"; then
             printf 'Stopped node %s.\n' "$port"
             return 0
         fi
@@ -91,7 +71,7 @@ node_stop() (
     done
     printf 'Node %s did not stop after SIGTERM.\n' "$port" >&2
     return 1
-) 9> "$kv_dir/bin/node-$1.lock"
+)
 
 node_port_arg() {
     if [[ $# != 1 || ! $1 =~ ^[0-9]{1,5}$ ]] || (( 10#$1 < 1 || 10#$1 > 65535 )); then
@@ -121,44 +101,21 @@ node_firewall() {
 }
 
 node_pause() (
-    local port=$1 pid peers
-    local state="$kv_dir/bin/node-$port.paused"
-    flock -x 9
-    if [[ -e $state ]]; then
-        printf 'Node %s is already paused; use resume-node.sh first.\n' "$port" >&2
-        return 1
+    local port=$1
+    if node_is_running "" "$port"; then
+        kill -STOP "$port"
+        printf 'Paused node %s.\n' "$port"
+    else
+        printf 'Node %s is not running.\n' "$port" >&2
     fi
-    if ! read -r pid peers < <(find_node "$port"); then
-        printf 'No running Bedrock node found for port %s in this checkout.\n' "$port" >&2
-        return 1
-    fi
-    printf '%s %s\n' "$pid" "$peers" > "$state"
-    if ! node_firewall add "$port"; then
-        rm -- "$state"
-        return 1
-    fi
-    if ! node_is_running "$pid" "$port" "$peers" || ! kill -STOP "$pid"; then
-        printf 'Could not pause node %s. Run resume-node.sh %s to clear its traffic block.\n' "$port" "$port" >&2
-        return 1
-    fi
-    printf 'Paused node %s (PID %s). Its in-memory state is retained.\n' "$port" "$pid"
-) 9> "$kv_dir/bin/node-$1.lock"
+)
 
 node_resume() (
-    local port=$1 pid peers
-    local state="$kv_dir/bin/node-$port.paused"
-    flock -x 9
-    if [[ ! -f $state ]]; then
-        printf 'Node %s has no recorded pause.\n' "$port" >&2
-        return 1
-    fi
-    read -r pid peers < "$state"
-    node_firewall remove "$port"
-    if node_is_running "$pid" "$port" "$peers"; then
-        kill -CONT "$pid"
-        printf 'Resumed node %s (PID %s).\n' "$port" "$pid"
+    local port=$1
+    if node_is_running "" "$port"; then
+        kill -CONT "$port"
+        printf 'Resumed node %s.\n' "$port"
     else
-        printf 'Removed the traffic block for node %s; its original process is gone.\n' "$port"
+        printf 'Node %s is not running.\n' "$port" >&2
     fi
-    rm -- "$state"
-) 9> "$kv_dir/bin/node-$1.lock"
+)
