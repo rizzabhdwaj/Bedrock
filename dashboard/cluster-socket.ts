@@ -4,6 +4,7 @@ import type { Duplex } from 'node:stream'
 import type { Plugin, PreviewServer, ViteDevServer } from 'vite'
 import { WebSocket, WebSocketServer } from 'ws'
 import { errorMessage, readLog, readValues, sampleCluster } from './cluster-state.ts'
+import { renderClusterMetrics, type ClusterMetricsSample } from './cluster-metrics.ts'
 import type { ServerMessage, WriteReply } from './protocol.ts'
 
 const MAX_VALUE_SIZE = 1024 * 1024
@@ -16,10 +17,11 @@ export function clusterSocket(startPort: number): Plugin {
   const ports = Array.from({ length: 5 }, (_, i) => startPort + i)
   const nodeURL = (port: number) => `http://127.0.0.1:${port}`
 
-  function attach({ httpServer }: ViteDevServer | PreviewServer) {
+  function attach({ httpServer, middlewares }: ViteDevServer | PreviewServer) {
     if (!httpServer) return
     const sockets = new WebSocketServer({ noServer: true, maxPayload: 7 * MAX_VALUE_SIZE })
     let snapshot: ServerMessage | undefined
+    let metricSample: ClusterMetricsSample | undefined
     let polling = false
 
     function send(socket: WebSocket, message: ServerMessage) {
@@ -27,15 +29,30 @@ export function clusterSocket(startPort: number): Plugin {
     }
 
     async function pollNodes() {
-      if (polling || sockets.clients.size === 0) return
+      if (polling) return
       polling = true
       try {
-        snapshot = await sampleCluster(ports)
-        for (const socket of sockets.clients) send(socket, snapshot)
+        const sample = await sampleCluster(ports)
+        snapshot = sample.snapshot
+        metricSample = { nodes: sample.snapshot.nodes, leaderId: sample.leaderId, followerLag: sample.followerLag }
+        for (const socket of sockets.clients) send(socket, sample.snapshot)
       } finally {
         polling = false
       }
     }
+
+    middlewares.use((request, response, next) => {
+      if (request.url?.split('?', 1)[0] !== '/metrics') return next()
+      if (request.method !== 'GET') {
+        response.statusCode = 405
+        response.setHeader('Allow', 'GET')
+        response.end()
+        return
+      }
+      response.statusCode = 200
+      response.setHeader('Content-Type', 'text/plain; version=0.0.4; charset=utf-8')
+      response.end(renderClusterMetrics(ports, metricSample))
+    })
 
     sockets.on('connection', (socket) => {
       socket.on('error', () => socket.terminate())
@@ -129,6 +146,7 @@ export function clusterSocket(startPort: number): Plugin {
     }
 
     httpServer.on('upgrade', upgrade)
+    void pollNodes()
     const timer = setInterval(pollNodes, 1000)
     httpServer.once('close', () => {
       clearInterval(timer)

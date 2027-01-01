@@ -70,7 +70,7 @@ flowchart LR
     Raft <-->|"HTTP RPCs: votes, heartbeats, writes"| Peers["Other Go nodes"]
 ```
 
-Each node owns its own log and key-value map. Membership is fixed at startup, and nodes exchange JSON RPCs over localhost HTTP. The dashboard’s Vite bridge polls `/info` and `/log/page` about once per second while clients are connected and fetches `/kv` on demand. The dashboard compares separately sampled node responses, so it doesn’t show an atomic cluster-wide snapshot.
+Each node owns its own log and key-value map. Membership is fixed at startup, and nodes exchange JSON RPCs over localhost HTTP. The dashboard’s Vite bridge polls `/info` and `/log/page` about once per second and fetches `/kv` on demand. The dashboard compares separately sampled node responses, so it doesn’t show an atomic cluster-wide snapshot.
 
 ### Leader election and writes
 
@@ -107,7 +107,7 @@ A write sent directly to the leader skips the forwarding step. Success means a m
 | `PUT /kv/{key}` | Insert or replace a key with raw request bytes, up to 1 MiB. Returns `204` on success. |
 | `DELETE /kv/{key}` | Remove a key. Returns `204` on success. |
 | `GET /kv` | Return the responding node’s entire key-value snapshot. |
-| `GET /info` | Return the node ID, role, term, and known leader ID when available. |
+| `GET /info` | Return the node ID, role, term, known leader state, commit index, and last local log index. |
 | `GET /log` | Return the responding node’s local command log. |
 | `GET /log/page` | Return metadata for up to 12 local entries, newest page by default. Use `?before=<index>` for the previous page. |
 | `GET /node` | Return a single snapshot of the responding node’s peers, election state, background RPC activity, replication progress, log, and key-value store. |
@@ -122,7 +122,26 @@ done
 
 Each response reflects one node at the time it was sampled. As with `/kv` and `/log`, byte values are base64-encoded. `commit_index` is the last entry applied to that node’s store. On the leader, `progress` tracks each follower: `match_index` is the end of the last confirmed matching prefix (`0` means none confirmed), and `next_index` is the next log position the leader will try.
 
-Each node exposes its own Prometheus metrics at `GET /metrics`. The root [`prometheus.yml`](prometheus.yml) scrapes ports `8080`–`8084` every second.
+Each Go node exposes its own Raft metrics at `GET /metrics`. The dashboard Vite bridge exposes the polled cluster topology metrics at `GET http://127.0.0.1:5173/metrics`; it uses the existing topology poll and reads follower lag only from the uniquely identified leader’s Raft metric. The root [`prometheus.yml`](prometheus.yml) scrapes both the node ports `8080`–`8084` and the dashboard bridge every second.
+
+The topology exposition includes one `bedrock_cluster_node_info{node_id,address}` series per configured node, node reachability/role/term/commit/log/leader gauges, current leader info, node counts, and configured leader-to-follower links. Follower lag is omitted when the leader’s authoritative metric is unavailable rather than fabricated as zero. For example, a three-node sample can include:
+
+```prometheus
+bedrock_cluster_node_info{node_id="8080",address="127.0.0.1:8080"} 1
+bedrock_cluster_node_reachable{node_id="8080"} 1
+bedrock_cluster_node_role{node_id="8080",role="leader"} 1
+bedrock_cluster_node_term{node_id="8080"} 7
+bedrock_cluster_node_commit_index{node_id="8080"} 12
+bedrock_cluster_node_last_log_index{node_id="8080"} 13
+bedrock_cluster_node_has_leader{node_id="8080"} 1
+bedrock_cluster_leader_info{leader_id="8080"} 1
+bedrock_cluster_node_count 3
+bedrock_cluster_reachable_nodes 3
+bedrock_cluster_replication_link{leader_id="8080",follower_id="8081"} 1
+bedrock_cluster_peer_lag_entries{leader_id="8080",follower_id="8081"} 2
+bedrock_cluster_replication_link{leader_id="8080",follower_id="8082"} 1
+bedrock_cluster_peer_lag_entries{leader_id="8080",follower_id="8082"} 0
+```
 
 ## Repository layout
 

@@ -23,10 +23,13 @@ const (
 )
 
 type Info struct {
-	ID       int    `json:"id"`
-	Role     string `json:"role"`
-	Term     uint64 `json:"term"`
-	LeaderID int    `json:"leader_id,omitempty"`
+	ID           int    `json:"id"`
+	Role         string `json:"role"`
+	Term         uint64 `json:"term"`
+	LeaderID     int    `json:"leader_id,omitempty"`
+	HasLeader    bool   `json:"has_leader"`
+	CommitIndex  uint64 `json:"commit_index"`
+	LastLogIndex uint64 `json:"last_log_index"`
 }
 
 // NodeSnapshot is the JSON representation of a node's local state.
@@ -122,7 +125,10 @@ func New(port int, peerPorts, walPath string) (*Node, error) {
 func (n *Node) Info() Info {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return Info{ID: n.id, Role: n.role, Term: n.term, LeaderID: n.leaderID}
+	return Info{
+		ID: n.id, Role: n.role, Term: n.term, LeaderID: n.leaderID,
+		HasLeader: n.leaderID != 0, CommitIndex: n.commitIndex, LastLogIndex: uint64(len(n.log)),
+	}
 }
 
 // Snapshot copies the node's state under one lock so the store and log agree.

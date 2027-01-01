@@ -8,6 +8,7 @@
     "build": "npm run typecheck && vite build",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
+    "test": "node --experimental-strip-types --test cluster-metrics.test.ts cluster-state.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {

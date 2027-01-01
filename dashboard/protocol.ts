@@ -9,6 +9,8 @@ export type LogEntrySummary = { index: number; term: number; op: 'PUT' | 'DELETE
 export type LogPage = { lastIndex: number; entries: LogEntrySummary[] }
 
 export type ClusterNode = NodeStatus & {
+  hasLeader: boolean
+  commitIndex: number | null
   lastLogIndex: number | null
   comparison: { indexGap: number; mismatchAt?: number } | null
 }
