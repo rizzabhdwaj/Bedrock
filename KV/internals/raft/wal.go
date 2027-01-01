@@ -31,16 +31,15 @@ type wal struct {
 func openWAL(path string, metrics *nodeMetrics) (*wal, []Entry, error) {
 	w := &wal{path: path, metrics: metrics}
 	data, err := os.ReadFile(path + ".meta")
-	flags := os.O_RDWR
 	if errors.Is(err, os.ErrNotExist) {
-		flags |= os.O_CREATE
+		data = nil
 	} else if err != nil {
 		return nil, nil, err
 	} else if err := json.Unmarshal(data, &w.meta); err != nil {
 		return nil, nil, fmt.Errorf("invalid metadata: %w", err)
 	}
 	w.metaSize = int64(len(data))
-	f, err := os.OpenFile(path, flags, 0600)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0600)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -1,18 +1,24 @@
 #!/usr/bin/env bash
 # Shared process management for the local cluster scripts (Linux).
-kv_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+kv_dir=$(cd -- "$script_dir/.." && pwd -P)
 node_bin="$kv_dir/bin/bedrock"
 
 node_peers() {
-    local pid=$1 port=$2 executable
+    local pid=$1 port=$2 executable i node_port='' peers=''
     local -a args=()
     [[ $pid =~ ^[1-9][0-9]*$ && -O /proc/$pid ]] || return 1
     executable=$(readlink "/proc/$pid/exe" 2>/dev/null) || return 1
     [[ ${executable% (deleted)} == "$node_bin" ]] || return 1
     mapfile -d '' -t args 2>/dev/null < "/proc/$pid/cmdline" || return 1
-    [[ ${#args[@]} == 5 && ${args[1]} == -port && ${args[2]} == "$port" &&
-       ${args[3]} == -peers && -n ${args[4]} ]] || return 1
-    printf '%s\n' "${args[4]}"
+    for ((i = 1; i + 1 < ${#args[@]}; i++)); do
+        case ${args[i]} in
+            -port) node_port=${args[i+1]} ;;
+            -peers) peers=${args[i+1]} ;;
+        esac
+    done
+    [[ $node_port == "$port" && -n $peers ]] || return 1
+    printf '%s\n' "$peers"
 }
 
 node_is_running() {
@@ -33,18 +39,47 @@ find_node() {
     return 1
 }
 
+find_nodes() {
+    local pid port peers executable i
+    local -a args=()
+    while read -r pid; do
+        [[ $pid =~ ^[1-9][0-9]*$ && -O /proc/$pid ]] || continue
+        executable=$(readlink "/proc/$pid/exe" 2>/dev/null) || continue
+        [[ ${executable% (deleted)} == "$node_bin" ]] || continue
+        args=()
+        mapfile -d '' -t args 2>/dev/null < "/proc/$pid/cmdline" || continue
+        port=''
+        for ((i = 1; i + 1 < ${#args[@]}; i++)); do
+            if [[ ${args[i]} == -port ]]; then
+                port=${args[i+1]}
+                break
+            fi
+        done
+        [[ $port =~ ^[1-9][0-9]*$ ]] || continue
+        peers=$(node_peers "$pid" "$port") || continue
+        printf '%s %s %s\n' "$pid" "$port" "$peers"
+    done < <(pgrep -u "$EUID" -x bedrock || true)
+}
+
 node_start() (
-    local port=$1 requested_peers=${2:-} pid=0 peers='' i
-    peers=${2:-}
+    local port=$1 peers=${2:-} pid=0 running_port running_peers i
+    if read -r pid running_port running_peers < <(find_nodes); then
+        if [[ $running_port == "$port" ]]; then
+            printf 'Node %s is already running (PID %s).\n' "$port" "$pid" >&2
+            return 1
+        fi
+        if [[ -z $peers ]]; then peers=$running_peers; fi
+    fi
     if [[ -z $peers ]]; then
-        printf 'No saved cluster membership for node %s. Start the cluster with run-instances.sh first.\n' "$port" >&2
+        printf 'No peer list available for node %s. Pass peers or start the cluster first.\n' "$port" >&2
         return 1
     fi
     cd -- "$kv_dir/bin" || return 1
     nohup "$node_bin" -port "$port" -peers "$peers" </dev/null >/dev/null 2>&1 &
     pid=$!
     for ((i = 0; i < 30; i++)); do
-        if curl --noproxy '*' -fsS --max-time 0.2 "http://127.0.0.1:$port/info" >/dev/null 2>&1; then
+        if kill -0 "$pid" 2>/dev/null && node_peers "$pid" "$port" >/dev/null &&
+            curl --noproxy '*' -fsS --max-time 0.2 "http://127.0.0.1:$port/info" >/dev/null 2>&1; then
             return 0
         fi
         kill -0 "$pid" 2>/dev/null || break
@@ -56,14 +91,18 @@ node_start() (
 )
 
 node_stop() (
-    local port=$1 expected_peers=${2:-}
-    if ! node_is_running "" "$port"; then
-        printf 'Node %s is not running.\n' "$port" >&2
+    local port=$1 expected_peers=${2:-} pid peers i
+    if ! read -r pid peers < <(find_node "$port"); then
+        printf 'No Bedrock node found for port %s.\n' "$port" >&2
         return 1
     fi
-    kill -TERM "$port"
+    if [[ -n $expected_peers && $peers != "$expected_peers" ]]; then
+        printf 'Node %s has a different peer list.\n' "$port" >&2
+        return 1
+    fi
+    kill -TERM "$pid"
     for ((i = 0; i < 40; i++)); do
-        if ! node_is_running "" "$port"; then
+        if ! kill -0 "$pid" 2>/dev/null; then
             printf 'Stopped node %s.\n' "$port"
             return 0
         fi
@@ -101,21 +140,21 @@ node_firewall() {
 }
 
 node_pause() (
-    local port=$1
-    if node_is_running "" "$port"; then
-        kill -STOP "$port"
-        printf 'Paused node %s.\n' "$port"
-    else
+    local port=$1 pid peers
+    if ! read -r pid peers < <(find_node "$port"); then
         printf 'Node %s is not running.\n' "$port" >&2
+        return 1
     fi
+    kill -STOP "$pid"
+    printf 'Paused node %s.\n' "$port"
 )
 
 node_resume() (
-    local port=$1
-    if node_is_running "" "$port"; then
-        kill -CONT "$port"
-        printf 'Resumed node %s.\n' "$port"
-    else
+    local port=$1 pid peers
+    if ! read -r pid peers < <(find_node "$port"); then
         printf 'Node %s is not running.\n' "$port" >&2
+        return 1
     fi
+    kill -CONT "$pid"
+    printf 'Resumed node %s.\n' "$port"
 )

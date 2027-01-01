@@ -1,0 +1,1 @@
+1/1/2027 - Basic Raft is done and working i think is should work on setting up a good observability system for the project so i can study it well without constantly tracing each request end-to-end , ig grafana + prometheus will help 

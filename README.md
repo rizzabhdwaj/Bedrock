@@ -6,12 +6,12 @@ Bedrock is an experimental distributed key-value store written in Go, with a Rea
 
 ## Quick start
 
-For the five-node demo, use Linux with Go 1.27.4 or later, Make, Bash, `flock`, `pgrep`, and `curl`. The optional dashboard also needs Node.js 24 LTS and npm.
+For the five-node demo, use Linux with Go 1.27.4 or later, Make, Bash, `pgrep`, and `curl`. The optional dashboard also needs Node.js 24 LTS and npm.
 
 From the repository root, start the cluster:
 
 ```bash
-bash KV/run-instances.sh
+bash KV/scripts/run-instances.sh
 ```
 
 This builds the Go server and starts five nodes on `127.0.0.1:8080`–`8084`. Each node uses its port as its ID. Leave the launcher running; press `Ctrl+C` to stop the cluster.
@@ -39,7 +39,7 @@ npm run dev
 
 Open <http://127.0.0.1:5173>. The dashboard shows roles, terms, reported leaders, HTTP reachability, and differences between local logs. Select a node to inspect its key-value snapshot or submit a write.
 
-To use a different port range, start the cluster with `bash KV/run-instances.sh 9000` and start the dashboard with `BEDROCK_START_PORT=9000 npm run dev`.
+To use a different port range, start the cluster with `bash KV/scripts/run-instances.sh 9000` and start the dashboard with `BEDROCK_START_PORT=9000 npm run dev`.
 
 ### Use the CLI
 
@@ -129,6 +129,7 @@ Each node exposes its own Prometheus metrics at `GET /metrics`. The root [`prome
 | Path | Responsibility |
 | --- | --- |
 | [`KV/cmd/bedrock/`](KV/cmd/bedrock/) | Server startup and route wiring |
+| [`KV/scripts/`](KV/scripts/) | Local node and cluster management scripts |
 | [`KV/cmd/bedrockctl/`](KV/cmd/bedrockctl/) | Command-line client |
 | [`KV/internals/raft/`](KV/internals/raft/) | Consensus, peer RPCs, and WAL recovery |
 | [`KV/internals/server/`](KV/internals/server/) | Client and dashboard HTTP endpoints |
@@ -143,4 +144,4 @@ Each node exposes its own Prometheus metrics at `GET /metrics`. The root [`prome
 (cd dashboard && npm run typecheck)  # after npm ci
 ```
 
-See the [KV notes](KV/readme.md) for node stop, restart, and pause experiments, and the [dashboard notes](dashboard/README.md) for how log comparisons work.
+See [KV script commands](KV/scripts/README.md) for starting, stopping, and testing nodes.

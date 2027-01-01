@@ -39,10 +39,10 @@ trap cleanup EXIT
 common=(--env "START_PORT=$start_port" --env "TARGET_KEYS=$target_keys" --env "VUS=$vus" --env "RUN_ID=$run_id")
 
 printf 'Seeding %s unique keys across ports %s-%s…\n' "$target_keys" "$start_port" "$((start_port + 4))"
-k6 run "${common[@]}" --env MODE=populate --env "SUMMARY_FILE=$summary_dir/populate.json" "$script_dir/chaos.js"
+k6 run "${common[@]}" --env MODE=populate --env "SUMMARY_FILE=$summary_dir/populate.json" "$script_dir/../chaos.js"
 
 printf 'Running random PUT/DELETE traffic for %s; leader will be killed after %ss.\n' "$duration" "$chaos_after"
-k6 run "${common[@]}" --env MODE=churn --env "K6_DURATION=$duration" --env "SUMMARY_FILE=$summary_dir/churn.json" "$script_dir/chaos.js" &
+k6 run "${common[@]}" --env MODE=churn --env "K6_DURATION=$duration" --env "SUMMARY_FILE=$summary_dir/churn.json" "$script_dir/../chaos.js" &
 k6_pid=$!
 sleep "$chaos_after"
 
