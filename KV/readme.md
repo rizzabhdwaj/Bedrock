@@ -96,6 +96,7 @@ DELETE name
 Keys with spaces and values with newlines or binary bytes are escaped so every command stays on one line.
 Raft terms, votes, and the commit index live in the companion `.wal.meta` file. Keep both files together when restarting a node.
 When starting the server directly, the default file is `node-<port>.wal` in the working directory; use `-wal <path>` to override it.
+Prometheus metrics are exposed at `http://127.0.0.1:<port>/metrics`; the repository-root `prometheus.yml` scrapes the default five-node cluster every second.
 
 To follow a write, start at `propose` in `internals/raft/log.go`: it saves the entry and waits. `advanceCommit` in `replication.go` checks which index a majority has stored. When that index is from the current term, `commitTo` applies all newly committed entries. The leader sends its commit index in append requests and heartbeats.
 

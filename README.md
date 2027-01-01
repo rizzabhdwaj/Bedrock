@@ -122,6 +122,8 @@ done
 
 Each response reflects one node at the time it was sampled. As with `/kv` and `/log`, byte values are base64-encoded. `commit_index` is the last entry applied to that node’s store. On the leader, `progress` tracks each follower: `match_index` is the end of the last confirmed matching prefix (`0` means none confirmed), and `next_index` is the next log position the leader will try.
 
+Each node exposes its own Prometheus metrics at `GET /metrics`. The root [`prometheus.yml`](prometheus.yml) scrapes ports `8080`–`8084` every second.
+
 ## Repository layout
 
 | Path | Responsibility |

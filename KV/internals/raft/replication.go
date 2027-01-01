@@ -3,6 +3,8 @@ package raft
 import (
 	"context"
 	"slices"
+	"strconv"
+	"time"
 )
 
 type appendRequest struct {
@@ -42,9 +44,18 @@ func (n *Node) replicate(ctx context.Context, peer int, term uint64) {
 	}
 	n.mu.Unlock()
 
+	rpcType := "heartbeat"
+	if req.Entry != nil {
+		rpcType = "append"
+	}
+	started := time.Now()
 	response, err := n.call(ctx, n.peers[peer]+"/raft/apply", req, rpcTimeout)
+	observeRPC(n.metrics, peer, rpcType, started, err != nil)
 	if err != nil {
 		return
+	}
+	if !response.Success {
+		n.metrics.appendRejected.WithLabelValues(strconv.Itoa(peer)).Inc()
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -58,7 +69,10 @@ func (n *Node) replicate(ctx context.Context, peer int, term uint64) {
 			progress.matchIndex = req.Entry.Index
 		}
 		progress.nextIndex = progress.matchIndex + 1
-	} else if response.NextIndex > 0 && response.NextIndex < progress.nextIndex {
+	} else {
+		if response.NextIndex == 0 || response.NextIndex >= progress.nextIndex {
+			return
+		}
 		progress.nextIndex = response.NextIndex
 		// A restarted peer may have lost a previously acknowledged prefix.
 		if req.PrevIndex <= progress.matchIndex {
@@ -69,6 +83,7 @@ func (n *Node) replicate(ctx context.Context, peer int, term uint64) {
 	if progress.matchIndex > previousMatch {
 		n.advanceCommit()
 	}
+	n.updateMetricsLocked()
 }
 
 // The caller holds n.mu and is leader. Include the leader's own WAL in the vote.
@@ -92,7 +107,7 @@ func (n *Node) apply(req appendRequest) rpcResponse {
 		return rpcResponse{Term: n.term}
 	}
 	n.role = follower
-	n.leaderID = req.LeaderID
+	n.setLeaderIDLocked(req.LeaderID)
 	n.votes = nil
 	n.progress = nil
 	n.resetTimer()

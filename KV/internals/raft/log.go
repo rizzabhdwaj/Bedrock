@@ -82,6 +82,7 @@ func (n *Node) writeEntry(entry Entry) bool {
 	entry.Command.Value = append([]byte{}, entry.Command.Value...)
 	entry.digest = entryDigest(entry)
 	n.log = append(n.log, entry)
+	n.updateMetricsLocked()
 	return true
 }
 
@@ -101,6 +102,7 @@ func (n *Node) commitTo(index uint64) bool {
 		n.applyCommand(entry.Command)
 	}
 	n.commitIndex = index
+	n.updateMetricsLocked()
 	return true
 }
 
@@ -113,7 +115,27 @@ func (n *Node) Delete(ctx context.Context, key string) error {
 	return n.Put(ctx, Command{Key: key, Delete: true})
 }
 
-func (n *Node) Put(ctx context.Context, command Command) error {
+func (n *Node) Put(ctx context.Context, command Command) (result error) {
+	started := time.Now()
+	n.metrics.proposalsInFlight.Inc()
+	defer func() {
+		n.metrics.proposalsInFlight.Dec()
+		n.metrics.proposalDuration.Observe(time.Since(started).Seconds())
+		label := "success"
+		switch {
+		case errors.Is(result, ErrInvalidCommand):
+			label = "invalid"
+		case errors.Is(result, ErrCommitTimeout):
+			label = "commit_timeout"
+		case errors.Is(result, ErrNoLeader):
+			label = "no_leader"
+		case errors.Is(result, ErrForward):
+			label = "forward_error"
+		case errors.Is(result, ErrWAL):
+			label = "wal_error"
+		}
+		n.metrics.proposals.WithLabelValues(label).Inc()
+	}()
 	if !validCommand(command) {
 		return ErrInvalidCommand
 	}
@@ -136,7 +158,9 @@ func (n *Node) Put(ctx context.Context, command Command) error {
 	if !ok {
 		return ErrNoLeader
 	}
+	callStarted := time.Now()
 	response, err := n.call(ctx, address+"/raft/propose", request, 2*commitTimeout)
+	observeRPC(n.metrics, info.LeaderID, "propose", callStarted, err != nil)
 	if err != nil {
 		return ErrForward
 	}

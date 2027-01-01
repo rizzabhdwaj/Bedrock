@@ -38,12 +38,14 @@ func (n *Node) requestVote(req voteRequest) rpcResponse {
 func (n *Node) checkMajority() {
 	if n.role == candidate && len(n.votes) > (len(n.peers)+1)/2 {
 		n.role = leader
-		n.leaderID = n.id
+		n.setLeaderIDLocked(n.id)
+		n.metrics.electionsWon.Inc()
 		nextIndex := n.lastEntry().Index + 1
 		n.progress = make(map[int]replicationProgress, len(n.peers))
 		for id := range n.peers {
 			n.progress[id] = replicationProgress{nextIndex: nextIndex}
 		}
+		n.updateMetricsLocked()
 		log.Printf("Leader elected: node %d, term %d", n.id, n.term)
 	}
 }
@@ -80,7 +82,8 @@ func (n *Node) tick(ctx context.Context) {
 		return
 	}
 	n.role = candidate
-	n.leaderID = 0
+	n.setLeaderIDLocked(0)
+	n.metrics.electionsStarted.Inc()
 	n.votes = map[int]bool{n.id: true}
 	n.resetTimer()
 	n.checkMajority()
@@ -103,7 +106,9 @@ func (n *Node) sendVoteRequest(ctx context.Context, peer int, address string, re
 		return
 	}
 	n.mu.Unlock()
+	started := time.Now()
 	response, err := n.call(ctx, address+"/raft/vote", request, rpcTimeout)
+	observeRPC(n.metrics, peer, "vote", started, err != nil)
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	delete(n.active, peer)

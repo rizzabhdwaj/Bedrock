@@ -77,8 +77,9 @@ type Node struct {
 	// Like the log and election state, it is protected by mu.
 	progress map[int]replicationProgress
 
-	peerMu map[int]*sync.Mutex // Serialize append RPCs to each peer.
-	client http.Client
+	peerMu  map[int]*sync.Mutex // Serialize append RPCs to each peer.
+	client  http.Client
+	metrics *nodeMetrics
 }
 
 // New restores a WAL-backed node. Ports are node IDs and membership is fixed.
@@ -95,7 +96,8 @@ func New(port int, peerPorts, walPath string) (*Node, error) {
 			}
 		}
 	}
-	w, entries, err := openWAL(walPath)
+	metrics := newNodeMetrics()
+	w, entries, err := openWAL(walPath, metrics)
 	if err != nil {
 		return nil, fmt.Errorf("open WAL %q: %w", walPath, err)
 	}
@@ -104,7 +106,7 @@ func New(port int, peerPorts, walPath string) (*Node, error) {
 		active: make(map[int]bool),
 		peerMu: make(map[int]*sync.Mutex, len(peers)),
 		wal:    w, log: entries, term: w.meta.Term, votedFor: w.meta.VotedFor,
-		commitIndex: w.meta.CommitIndex,
+		commitIndex: w.meta.CommitIndex, metrics: metrics,
 	}
 	for id := range peers {
 		n.peerMu[id] = new(sync.Mutex)
@@ -113,6 +115,7 @@ func New(port int, peerPorts, walPath string) (*Node, error) {
 		n.applyCommand(entry.Command)
 	}
 	n.resetTimer()
+	n.updateMetricsLocked()
 	return n, nil
 }
 
@@ -162,9 +165,10 @@ func (n *Node) observeTerm(term uint64) bool {
 			return false
 		}
 		n.role = follower
-		n.leaderID = 0
+		n.setLeaderIDLocked(0)
 		n.votes = nil
 		n.progress = nil
+		n.updateMetricsLocked()
 	}
 	return true
 }
@@ -180,7 +184,16 @@ func (n *Node) setHardState(term uint64, vote int) bool {
 		return false
 	}
 	n.term, n.votedFor = term, vote
+	n.updateMetricsLocked()
 	return true
+}
+
+func (n *Node) setLeaderIDLocked(id int) {
+	if n.leaderID != 0 && id != 0 && n.leaderID != id {
+		n.metrics.leaderChanges.Inc()
+	}
+	n.leaderID = id
+	n.updateMetricsLocked()
 }
 
 // Stop participating until restart if disk and memory may have diverged.
@@ -188,5 +201,6 @@ func (n *Node) failWAL(err error) {
 	n.walErr = err
 	n.role, n.leaderID = follower, 0
 	n.votes, n.progress = nil, nil
+	n.updateMetricsLocked()
 	log.Printf("node %d stopped participating in Raft: WAL: %v", n.id, err)
 }

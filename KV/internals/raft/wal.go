@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type walMetadata struct {
@@ -20,13 +21,15 @@ type walMetadata struct {
 }
 
 type wal struct {
-	path string
-	meta walMetadata
-	ends []int64 // Byte offset after each complete command.
+	path     string
+	meta     walMetadata
+	ends     []int64 // Byte offset after each complete command.
+	metrics  *nodeMetrics
+	metaSize int64
 }
 
-func openWAL(path string) (*wal, []Entry, error) {
-	w := &wal{path: path}
+func openWAL(path string, metrics *nodeMetrics) (*wal, []Entry, error) {
+	w := &wal{path: path, metrics: metrics}
 	data, err := os.ReadFile(path + ".meta")
 	flags := os.O_RDWR
 	if errors.Is(err, os.ErrNotExist) {
@@ -36,6 +39,7 @@ func openWAL(path string) (*wal, []Entry, error) {
 	} else if err := json.Unmarshal(data, &w.meta); err != nil {
 		return nil, nil, fmt.Errorf("invalid metadata: %w", err)
 	}
+	w.metaSize = int64(len(data))
 	f, err := os.OpenFile(path, flags, 0600)
 	if err != nil {
 		return nil, nil, err
@@ -49,7 +53,7 @@ func openWAL(path string) (*wal, []Entry, error) {
 		if err == io.EOF {
 			// A crash during append can leave an unfinished final line.
 			if line != "" {
-				if err := truncateWAL(f, offset); err != nil {
+				if err := truncateWAL(f, offset, metrics); err != nil {
 					return nil, nil, err
 				}
 			}
@@ -74,6 +78,8 @@ func openWAL(path string) (*wal, []Entry, error) {
 		return nil, nil, errors.New("WAL is missing committed entries")
 	}
 	w.meta.Terms = w.meta.Terms[:len(entries)]
+	metrics.walSize.WithLabelValues("log").Set(float64(offset))
+	metrics.walSize.WithLabelValues("metadata").Set(float64(w.metaSize))
 	return w, entries, nil
 }
 
@@ -124,7 +130,7 @@ func (w *wal) writeEntry(entry Entry) error {
 		offset = w.ends[prefix-1]
 	}
 	if prefix < len(w.ends) {
-		if err := truncateWAL(f, offset); err != nil {
+		if err := truncateWAL(f, offset, w.metrics); err != nil {
 			return err
 		}
 	}
@@ -137,18 +143,28 @@ func (w *wal) writeEntry(entry Entry) error {
 	if _, err := f.WriteString(line); err != nil {
 		return err
 	}
-	if err := f.Sync(); err != nil {
+	started := time.Now()
+	err = f.Sync()
+	observeFsync(w.metrics, "log", started)
+	if err != nil {
 		return err
 	}
 	w.ends = append(w.ends[:prefix], offset+int64(len(line)))
+	w.metrics.walSize.WithLabelValues("log").Set(float64(offset + int64(len(line))))
 	return nil
 }
 
-func truncateWAL(f *os.File, offset int64) error {
+func truncateWAL(f *os.File, offset int64, metrics *nodeMetrics) error {
 	if err := f.Truncate(offset); err != nil {
 		return err
 	}
-	return f.Sync()
+	started := time.Now()
+	err := f.Sync()
+	observeFsync(metrics, "log", started)
+	if err == nil {
+		metrics.walSize.WithLabelValues("log").Set(float64(offset))
+	}
+	return err
 }
 
 func (w *wal) saveMetadata(meta walMetadata) error {
@@ -159,15 +175,24 @@ func (w *wal) saveMetadata(meta walMetadata) error {
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	if err := json.NewEncoder(f).Encode(meta); err != nil {
+	data, err := json.Marshal(meta)
+	if err != nil {
 		return err
 	}
-	if err := f.Sync(); err != nil {
+	data = append(data, '\n')
+	if _, err := f.Write(data); err != nil {
+		return err
+	}
+	started := time.Now()
+	err = f.Sync()
+	observeFsync(w.metrics, "metadata", started)
+	if err != nil {
 		return err
 	}
 	if err := f.Close(); err != nil {
 		return err
 	}
+	metaSize := int64(len(data))
 	if err := os.Rename(f.Name(), w.path+".meta"); err != nil {
 		return err
 	}
@@ -176,9 +201,14 @@ func (w *wal) saveMetadata(meta walMetadata) error {
 		return err
 	}
 	defer d.Close()
-	if err := d.Sync(); err != nil {
+	started = time.Now()
+	err = d.Sync()
+	observeFsync(w.metrics, "directory", started)
+	if err != nil {
 		return err
 	}
 	w.meta = meta
+	w.metaSize = metaSize
+	w.metrics.walSize.WithLabelValues("metadata").Set(float64(metaSize))
 	return nil
 }

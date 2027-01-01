@@ -37,6 +37,7 @@ func main() {
 	}
 	mux := http.NewServeMux()
 	node.RegisterRPC(mux)
+	node.RegisterMetrics(mux)
 	server.RegisterRoutes(mux, node)
 	httpServer := &http.Server{
 		Handler:           mux,
