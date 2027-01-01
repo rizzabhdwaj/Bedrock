@@ -35,11 +35,11 @@ find_node() {
 
 node_start() (
     local port=$1 requested_peers=${2:-} pid=0 peers='' i
-    if [[ -z $3 ]]; then
+    peers=${2:-}
+    if [[ -z $peers ]]; then
         printf 'No saved cluster membership for node %s. Start the cluster with run-instances.sh first.\n' "$port" >&2
         return 1
     fi
-    peers=${2:-}
     cd -- "$kv_dir/bin" || return 1
     nohup "$node_bin" -port "$port" -peers "$peers" </dev/null >/dev/null 2>&1 &
     pid=$!

@@ -33,8 +33,7 @@ done
 while true; do
     running=false
     for port in "${started_ports[@]}"; do
-        if read -r pid saved_peers < "$kv_dir/bin/node-$port.state" &&
-            [[ $saved_peers == "$peers" ]] && node_is_running "$pid" "$port" "$peers"; then
+        if curl --noproxy '*' -fsS --max-time 0.2 "http://127.0.0.1:$port/info" >/dev/null 2>&1; then
             running=true
             break
         fi
